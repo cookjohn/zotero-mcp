@@ -11,6 +11,15 @@ declare namespace _ZoteroTypes {
       "mcp.server.port": number;
       "upload.maxBytes": number;
       "semantic.maxFullTextLength": number;
+      "ocr.enabled": boolean;
+      "ocr.provider": string;
+      "ocr.timeoutSeconds": number;
+      "ocr.maxFileSizeMB": number;
+      "ocr.deepseek.apiKey": string;
+      "ocr.deepseek.endpoint": string;
+      "ocr.deepseek.purpose": string;
+      "ocr.ocrmypdf.executable": string;
+      "ocr.ocrmypdf.languages": string;
     };
   }
 }

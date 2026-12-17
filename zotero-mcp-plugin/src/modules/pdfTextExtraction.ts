@@ -12,6 +12,8 @@ import {
   isEmptyWorkerResult,
   noTextLayerMessage,
 } from "./pdfExtractionErrors";
+import { getOcrService } from "./ocr";
+import { OcrError, type OcrLike } from "./ocr/types";
 
 declare const Zotero: any;
 declare const ztoolkit: ZToolkit;
@@ -63,15 +65,74 @@ async function isCacheComplete(attachment: any): Promise<boolean> {
   }
 }
 
+/**
+ * OCR fallback for a PDF that has no text layer (#136). The OCR service is
+ * opt-in: when disabled (the default) it throws `OcrError(disabled)` at once
+ * and the caller sees the ordinary no-text-layer error. Any OCR failure is
+ * non-fatal: the original no-text-layer error is rethrown with the OCR
+ * reason appended, so a scanned PDF is still skipped rather than failing.
+ */
+async function ocrOrNoTextLayer(
+  attachment: any,
+  attachmentLabel: string,
+  filePath: string | null,
+  ocr: OcrLike | null,
+): Promise<PdfTextResult> {
+  if (ocr && filePath) {
+    try {
+      const result = await ocr.recognize(attachment, filePath);
+      const text = TextFormatter.formatPDFText(result.text);
+      if (text.trim()) {
+        return {
+          text,
+          source: "ocr",
+          warnings: [
+            `Text obtained via OCR (${result.provider}, ${result.pages} page(s)${result.fromCache ? ", cached" : ""}).`,
+            ...result.warnings,
+          ],
+        };
+      }
+      ztoolkit.log(
+        `[PdfSource] OCR (${result.provider}) returned no usable text for ${attachmentLabel}`,
+        "warn",
+      );
+    } catch (error) {
+      if (!(error instanceof OcrError) || error.code !== "disabled") {
+        const reason = error instanceof Error ? error.message : String(error);
+        ztoolkit.log(
+          `[PdfSource] OCR fallback failed for ${attachmentLabel}: ${reason}`,
+          "warn",
+        );
+        throw new PdfTextExtractionError(
+          "no_text_layer",
+          attachmentLabel,
+          `${noTextLayerMessage(attachmentLabel)} (OCR unavailable: ${reason})`,
+        );
+      }
+    }
+  }
+  throw new PdfTextExtractionError(
+    "no_text_layer",
+    attachmentLabel,
+    noTextLayerMessage(attachmentLabel),
+  );
+}
+
 export async function extractPdfText(
   attachment: any,
   options: {
     filePath?: string | null;
     /** Reused worker; never terminated here. */
     processor?: PdfWorkerLike | null;
+    /**
+     * OCR fallback used only when the PDF has no text layer. Defaults to the
+     * plugin's opt-in OCR service; pass null to disable the fallback.
+     */
+    ocr?: OcrLike | null;
   } = {},
 ): Promise<PdfTextResult> {
   const attachmentLabel = attachment?.key ?? "attachment";
+  const ocr = options.ocr === null ? null : (options.ocr ?? getOcrService());
   const cachedText = await readZoteroCachedFulltext(attachment);
   const cacheComplete = cachedText ? await isCacheComplete(attachment) : false;
   const filePath = options.filePath ?? null;
@@ -112,11 +173,7 @@ export async function extractPdfText(
 
   if (!decision) {
     if (isEmptyWorkerResult(workerError)) {
-      throw new PdfTextExtractionError(
-        "no_text_layer",
-        attachmentLabel,
-        noTextLayerMessage(attachmentLabel),
-      );
+      return ocrOrNoTextLayer(attachment, attachmentLabel, filePath, ocr);
     }
     if (filePath && workerError) {
       throw new PdfTextExtractionError(
@@ -134,11 +191,7 @@ export async function extractPdfText(
 
   const text = TextFormatter.formatPDFText(decision.text);
   if (!text.trim()) {
-    throw new PdfTextExtractionError(
-      "no_text_layer",
-      attachmentLabel,
-      noTextLayerMessage(attachmentLabel),
-    );
+    return ocrOrNoTextLayer(attachment, attachmentLabel, filePath, ocr);
   }
 
   return {
