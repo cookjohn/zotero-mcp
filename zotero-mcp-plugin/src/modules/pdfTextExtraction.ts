@@ -7,11 +7,22 @@ import { PDFProcessor } from "./pdfProcessor";
 import { TextFormatter } from "./textFormatter";
 import { readZoteroCachedFulltext } from "./zoteroFulltextCache";
 import { choosePdfSource, type PdfTextSource } from "./pdfSourceSelection";
+import {
+  PdfTextExtractionError,
+  isEmptyWorkerResult,
+  noTextLayerMessage,
+} from "./pdfExtractionErrors";
 
 declare const Zotero: any;
 declare const ztoolkit: ZToolkit;
 
 export type { PdfTextSource } from "./pdfSourceSelection";
+export {
+  PdfTextExtractionError,
+  isNoTextLayerPdfError,
+  noTextLayerMessage,
+} from "./pdfExtractionErrors";
+export type { PdfTextExtractionErrorReason } from "./pdfExtractionErrors";
 
 export interface PdfTextResult {
   text: string;
@@ -100,13 +111,38 @@ export async function extractPdfText(
   );
 
   if (!decision) {
-    throw new Error(
+    if (isEmptyWorkerResult(workerError)) {
+      throw new PdfTextExtractionError(
+        "no_text_layer",
+        attachmentLabel,
+        noTextLayerMessage(attachmentLabel),
+      );
+    }
+    if (filePath && workerError) {
+      throw new PdfTextExtractionError(
+        "extraction_failed",
+        attachmentLabel,
+        `PDF attachment ${attachmentLabel} could not be extracted: ${workerError}`,
+      );
+    }
+    throw new PdfTextExtractionError(
+      "missing_source",
+      attachmentLabel,
       `PDF attachment ${attachmentLabel} has neither a readable file path nor a Zotero full-text cache`,
     );
   }
 
+  const text = TextFormatter.formatPDFText(decision.text);
+  if (!text.trim()) {
+    throw new PdfTextExtractionError(
+      "no_text_layer",
+      attachmentLabel,
+      noTextLayerMessage(attachmentLabel),
+    );
+  }
+
   return {
-    text: TextFormatter.formatPDFText(decision.text),
+    text,
     source: decision.source,
     warnings: decision.warnings,
   };
