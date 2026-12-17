@@ -14,7 +14,8 @@ import { getTextChunker, TextChunker } from './textChunker';
 import { bestHitPerItem } from './similarResults';
 import { TextFormatter } from '../textFormatter';
 import { PDFProcessor } from '../pdfProcessor';
-import { extractPdfText } from '../pdfTextExtraction';
+import { extractPdfText, isNoTextLayerPdfError } from '../pdfTextExtraction';
+import { summarizeExtractionOutcomes, type AttachmentExtractionOutcome } from './extractionOutcome';
 
 declare let Zotero: any;
 declare let ztoolkit: ZToolkit;
@@ -1149,10 +1150,13 @@ export class SemanticSearchService {
    * @param item The Zotero item
    * @param sharedProcessor Optional shared PDFProcessor for better performance
    */
-  private async extractItemContent(item: any, sharedProcessor?: PDFProcessor | null): Promise<{ content: string; pdfExtractionFailed: boolean; pdfError: string }> {
+  private async extractItemContent(item: any, sharedProcessor?: PDFProcessor | null): Promise<{ content: string; pdfExtractionFailed: boolean; pdfError: string; warnings: string[] }> {
     const parts: string[] = [];
     let pdfExtractionFailed = false;
     let pdfError = '';
+    const warnings: string[] = [];
+    const pdfOutcomes: AttachmentExtractionOutcome[] = [];
+    let nonPdfTextCount = 0;
     ztoolkit.log(`[SemanticSearch] extractItemContent() start: ${item.key}, type=${item.itemType}`);
 
     try {
@@ -1185,6 +1189,7 @@ export class SemanticSearchService {
             // Extract full text from PDF attachments through the shared
             // cache/worker selector (CJK fidelity + partial-index handling).
             if (attachment.isPDFAttachment?.()) {
+              const attachmentKey = attachment.key ?? String(attachmentId);
               try {
                 const filePath = await attachment.getFilePathAsync?.();
                 const pdf = await extractPdfText(attachment, {
@@ -1196,7 +1201,7 @@ export class SemanticSearchService {
                   ztoolkit.log(`[SemanticSearch] extractItemContent() ${pdf.warnings.join(' ')}`, 'warn');
                 }
 
-                if (textContent && textContent.length > 0) {
+                if (textContent && textContent.trim().length > 0) {
                   const maxFullTextLength = this.getMaxFullTextLength();
                   const finalContent = textContent.length > maxFullTextLength
                     ? textContent.substring(0, maxFullTextLength)
@@ -1206,14 +1211,25 @@ export class SemanticSearchService {
                   }
                   parts.push(finalContent);
                   fullTextCount++;
+                  pdfOutcomes.push({ attachmentKey, kind: 'text', chars: finalContent.length });
                   ztoolkit.log(`[SemanticSearch] extractItemContent() got PDF text: ${finalContent.length} chars`);
                 } else {
-                  ztoolkit.log(`[SemanticSearch] extractItemContent() PDF extraction returned empty`);
+                  pdfOutcomes.push({ attachmentKey, kind: 'empty' });
+                  ztoolkit.log(`[SemanticSearch] extractItemContent() PDF attachment ${attachmentKey} returned no text (image-only scan / no text layer?); skipping`, 'warn');
                 }
               } catch (e) {
-                pdfExtractionFailed = true;
-                pdfError = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
-                ztoolkit.log(`[SemanticSearch] extractItemContent() PDF extraction failed: ${pdfError}`, 'warn');
+                if (isNoTextLayerPdfError(e)) {
+                  // Image-only scans and other PDFs without a text layer are
+                  // skipped: they are not extraction failures and must not
+                  // discard text extracted from the item's other attachments.
+                  pdfOutcomes.push({ attachmentKey, kind: 'empty' });
+                  const message = e instanceof Error ? e.message : String(e);
+                  ztoolkit.log(`[SemanticSearch] extractItemContent() ${message}; skipping attachment ${attachmentKey}`, 'warn');
+                } else {
+                  const message = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+                  pdfOutcomes.push({ attachmentKey, kind: 'failed', error: message });
+                  ztoolkit.log(`[SemanticSearch] extractItemContent() PDF extraction failed for attachment ${attachmentKey}: ${message}`, 'warn');
+                }
               }
             }
 
@@ -1230,6 +1246,7 @@ export class SemanticSearchService {
                   if (textContent && textContent.length > 0) {
                     parts.push(textContent);
                     fullTextCount++;
+                    nonPdfTextCount++;
                     ztoolkit.log(`[SemanticSearch] extractItemContent() got plain text: ${textContent.length} chars`);
                   }
                 }
@@ -1266,6 +1283,17 @@ export class SemanticSearchService {
         if (annotationCount > 0) {
           ztoolkit.log(`[SemanticSearch] extractItemContent() got ${annotationCount} annotations`);
         }
+
+        const summary = summarizeExtractionOutcomes(
+          pdfOutcomes,
+          nonPdfTextCount > 0 || annotationCount > 0
+        );
+        pdfExtractionFailed = summary.pdfExtractionFailed;
+        pdfError = summary.pdfError;
+        warnings.push(...summary.warnings);
+        for (const warning of summary.warnings) {
+          ztoolkit.log(`[SemanticSearch] extractItemContent() ${warning}`, 'warn');
+        }
       }
 
       // If it's an annotation item itself
@@ -1287,8 +1315,8 @@ export class SemanticSearchService {
     }
 
     const result = parts.join('\n\n');
-    ztoolkit.log(`[SemanticSearch] extractItemContent() done: ${parts.length} parts, total ${result.length} chars${pdfExtractionFailed ? ' (PDF extraction FAILED)' : ''}`);
-    return { content: result, pdfExtractionFailed, pdfError };
+    ztoolkit.log(`[SemanticSearch] extractItemContent() done: ${parts.length} parts, total ${result.length} chars, ${warnings.length} warning(s)${pdfExtractionFailed ? ' (PDF extraction FAILED)' : ''}`);
+    return { content: result, pdfExtractionFailed, pdfError, warnings };
   }
 
   /** Pref: extensions.zotero.zotero-mcp-plugin.semantic.maxFullTextLength (0 = unlimited, default 50000) */

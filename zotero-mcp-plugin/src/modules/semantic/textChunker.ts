@@ -259,9 +259,18 @@ export class TextChunker {
       .filter(c => c.quality >= this.options.qualityThreshold)
       .map(c => c.text);
 
+    const totalChars = result.reduce((sum, chunk) => sum + chunk.length, 0);
+    if (cleanText.length >= 1000 && totalChars < cleanText.length * 0.25) {
+      ztoolkit.log(
+        `[TextChunker] WARNING: output chunks cover only ${totalChars} of ${cleanText.length} chars; ` +
+        `structure detection may have discarded content`,
+        'warn'
+      );
+    }
+
     const elapsed = Date.now() - startTime;
     const avgSize = result.length > 0
-      ? Math.round(result.reduce((a, c) => a + c.length, 0) / result.length)
+      ? Math.round(totalChars / result.length)
       : 0;
     ztoolkit.log(`[TextChunker] Done: ${result.length} chunks, avg size=${avgSize}, time=${elapsed}ms`);
 
@@ -321,27 +330,31 @@ export class TextChunker {
       referencesStart: null
     };
 
-    // Detect abstract (Chinese and English)
+    // Detect abstract (Chinese and English).
+    // Only accept a heading at the start of a line near the beginning of the
+    // document: an ordinary body use of "abstract" (e.g. "we abstract the
+    // problem...") must not move the body start past most of the document.
+    const ABSTRACT_SEARCH_WINDOW = 5000;
     const abstractPatterns = [
-      /^(摘\s*要|Abstract|ABSTRACT)[：:\s]*\n?([\s\S]*?)(?=\n\s*\n|关键词|Keywords|Key\s*words|1\s*[\.、]|一[、．.]|Introduction|引言)/im,
-      /(摘\s*要|Abstract)[：:\s]*([\s\S]{50,800}?)(?=\n\s*\n)/im
+      /^[ \t]*(?:摘[ \t]*要|Abstract|ABSTRACT)[ \t]*[：:]?[ \t]*(?:\n[ \t]*)?([\s\S]*?)(?=\n[ \t]*\n|关键词|Keywords|Key\s*words|1\s*[\.、]|一[、．.]|Introduction|引言)/m,
+      /^[ \t]*(?:摘[ \t]*要|Abstract|ABSTRACT)[ \t]*[：:]?[ \t]*\n?([\s\S]{50,800}?)(?=\n[ \t]*\n)/m
     ];
 
     for (const pattern of abstractPatterns) {
-      const match = text.match(pattern);
-      if (match) {
+      const match = pattern.exec(text);
+      if (match && match.index <= ABSTRACT_SEARCH_WINDOW) {
         structure.hasAbstract = true;
-        structure.abstractStart = match.index!;
-        structure.abstractEnd = match.index! + match[0].length;
+        structure.abstractStart = match.index;
+        structure.abstractEnd = match.index + match[0].length;
         break;
       }
     }
 
-    // Detect keywords
+    // Detect keywords (near the front matter as well)
     const keywordsMatch = text.match(
-      /^(关键词|Keywords|Key\s*words)[：:\s]*([\s\S]*?)(?=\n\s*\n|\n[一二三四五1-9])/im
+      /^(关键词|Keywords|Key\s*words)[ \t]*[：:]?[ \t]*([\s\S]*?)(?=\n[ \t]*\n|\n[一二三四五1-9])/im
     );
-    if (keywordsMatch) {
+    if (keywordsMatch && keywordsMatch.index! <= ABSTRACT_SEARCH_WINDOW + 3000) {
       structure.hasKeywords = true;
       structure.keywordsStart = keywordsMatch.index!;
       structure.keywordsEnd = keywordsMatch.index! + keywordsMatch[0].length;
@@ -381,18 +394,29 @@ export class TextChunker {
     // Sort sections by position
     structure.sections.sort((a, b) => a.position - b.position);
 
-    // Detect references section
+    // Detect references section.
+    // A table of contents often contains "Bibliography" or "References" near
+    // the start; taking the first match there truncates the whole body. Only
+    // consider headings in the last ~40% of the document and use the last one.
+    const REFERENCE_MIN_FRACTION = 0.6;
     const refPatterns = [
-      /^(参考文献|References|Bibliography|REFERENCES)\s*$/im,
-      /\n(参考文献|References)\s*\n/i
+      /^[ \t]*(?:参考文献|References|Bibliography|REFERENCES)[ \t]*$/gmi,
+      /^[ \t]*(?:参考文献|References)[ \t]*[：:]?[ \t]*$/gmi
     ];
+    const minRefPos = Math.floor(text.length * REFERENCE_MIN_FRACTION);
+    let referencesStart: number | null = null;
     for (const pattern of refPatterns) {
-      const match = text.match(pattern);
-      if (match) {
-        structure.referencesStart = match.index!;
-        break;
+      let match: RegExpExecArray | null;
+      while ((match = pattern.exec(text)) !== null) {
+        if (match.index >= minRefPos) {
+          referencesStart = referencesStart === null
+            ? match.index
+            : Math.max(referencesStart, match.index);
+        }
+        if (match[0].length === 0) pattern.lastIndex++;
       }
     }
+    structure.referencesStart = referencesStart;
 
     return structure;
   }
@@ -434,14 +458,17 @@ export class TextChunker {
 
     // 3. Body content - by sections or paragraphs
     const bodyStart = processedEnd;
-    const bodyEnd = structure.referencesStart || text.length;
+    const bodyEnd = structure.referencesStart !== null && structure.referencesStart > bodyStart
+      ? structure.referencesStart
+      : text.length;
 
-    if (structure.sections.length > 0) {
+    const bodySections = bodyEnd > bodyStart
+      ? structure.sections.filter(s => s.position >= bodyStart && s.position < bodyEnd)
+      : [];
+    const unitsBeforeBody = units.length;
+
+    if (bodySections.length > 0) {
       // Has section structure
-      const bodySections = structure.sections.filter(
-        s => s.position >= bodyStart && s.position < bodyEnd
-      );
-
       for (let i = 0; i < bodySections.length; i++) {
         const section = bodySections[i];
         const nextPos = bodySections[i + 1]?.position || bodyEnd;
@@ -459,7 +486,7 @@ export class TextChunker {
       }
 
       // Content before first section
-      if (bodySections.length > 0 && bodySections[0].position > bodyStart) {
+      if (bodySections[0].position > bodyStart) {
         const preText = text.substring(bodyStart, bodySections[0].position).trim();
         if (preText.length >= this.options.minChunkSize) {
           units.push({
@@ -470,10 +497,15 @@ export class TextChunker {
           });
         }
       }
-    } else {
-      // No section structure, split by paragraphs
+    }
+
+    // If there are no sections inside the body range — or section splitting
+    // produced no usable unit (e.g. all detected "sections" were table-of-
+    // contents lines before the body) — fall back to paragraph splitting
+    // instead of silently producing nothing for the body.
+    if (units.length === unitsBeforeBody && bodyEnd > bodyStart) {
       const bodyText = text.substring(bodyStart, bodyEnd);
-      const paragraphs = bodyText.split(/\n\s*\n+/);
+      const paragraphs = bodyText.split(/\n[ \t]*\n+/);
 
       for (const para of paragraphs) {
         const trimmed = para.trim();
