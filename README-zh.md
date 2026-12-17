@@ -157,7 +157,7 @@ AI 客户端 ↔ Streamable HTTP ↔ Zotero 插件（集成 MCP 服务器）
 -   **统一内容提取**: 从 PDF、附件、笔记、摘要、网页快照中提取内容，支持四种模式（minimal/preview/standard/complete）
 -   **智能批注系统**: 按颜色、标签、关键词搜索和检索 PDF 高亮、注释和笔记，支持智能排序
 -   **分类管理**: 浏览、搜索分类层级结构，获取分类详情、子分类和条目列表
--   **语义搜索**: 基于 AI 向量嵌入的语义搜索，支持 OpenAI/Ollama API，发现概念相关的文献
+-   **语义搜索**: 基于 AI 向量嵌入的语义搜索，支持 OpenAI、Ollama、NVIDIA NIM 等 Embedding API，发现概念相关的文献
 -   **写入功能**: 创建/修改笔记、管理标签、更新元数据字段、创建新条目并关联独立 PDF
 -   **全文数据库**: 缓存的 PDF 全文数据库，支持列表、搜索、获取和统计操作
 -   **独立附件管理**: 搜索和管理只有 PDF 没有元数据信息的独立条目
@@ -391,6 +391,14 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 获取子分类列表。参数：`collectionKey`（必需）、`limit`、`offset`、`recursive`（是否递归）。
 
 ### 三、语义搜索（3 个，可在偏好设置中禁用）
+
+**NVIDIA NIM Embedding 配置**
+
+- 服务商选择 **NVIDIA NIM**（`https://integrate.api.nvidia.com/v1`）。
+- 推荐默认模型：`nvidia/nemotron-3.5-embed-1b`（原生 2048 维，与已下线的 `nvidia/nemotron-3-embed-1b` 维度一致）。备选：`nvidia/nemotron-3.5-embed-8b`（原生 4096 维，切换后需重建索引）。
+- 非对称 NVIDIA 模型（Nemotron embed / NV-EmbedQA 系列）会自动按调用场景附带 `input_type`：搜索查询使用 `"query"`，索引文档使用 `"passage"`。对称模型（如 GTE/GTR）不发送该字段。
+- 已下线的模型偏好会自动迁移：`nvidia/nemotron-3-embed-1b` -> `nvidia/nemotron-3.5-embed-1b`。
+- 返回 HTTP 410 Gone 表示模型已下线，请更换为受支持的模型并重建索引。
 
 #### `semantic_search`
 基于 AI 向量嵌入的语义搜索，即使没有精确关键词匹配也能找到概念相关的内容。
@@ -660,4 +668,3 @@ if (mcp && mcp.api && mcp.api.unregisterAllTools) {
 - [Zotero](https://www.zotero.org/) - 优秀的开源文献管理工具。
 - [Model Context Protocol](https://modelcontextprotocol.org/) - 实现 AI 工具集成的协议。
 - [![Using Zotero Plugin Template](https://img.shields.io/badge/Using-Zotero%20Plugin%20Template-blue?style=flat-square&logo=github)](https://github.com/windingwind/zotero-plugin-template)
-

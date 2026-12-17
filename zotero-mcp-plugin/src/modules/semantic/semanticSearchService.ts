@@ -565,7 +565,7 @@ export class SemanticSearchService {
                 // every remaining item
                 const isGlobalError = error.type === 'auth' || error.type === 'config' ||
                                       error.type === 'network' || error.type === 'rate_limit' ||
-                                      error.type === 'server';
+                                      error.type === 'server' || error.type === 'model_retired';
                 if (isGlobalError) {
                   hasAPIError = true;
                   apiError = error;

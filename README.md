@@ -165,7 +165,7 @@ Example configuration for Claude Desktop:
 -   **Smart Annotation System**: Search and retrieve PDF highlights, annotations, and notes by color, tags, and keywords with intelligent ranking
 -   **Collection Management**: Browse, search collection hierarchies, get collection details, subcollections, and item lists
 -   **Semantic Search**: AI-powered semantic search using embedding vectors
-    - Supports OpenAI and Ollama embedding APIs (auto-detection)
+    - Supports OpenAI, Ollama, and NVIDIA NIM embedding APIs (auto-detection)
     - Vector indexing with SQLite-vec storage
     - Index status column in main library view
     - Collection/item context menu for index management
@@ -240,6 +240,14 @@ Get items in a collection. Params: `collectionKey` (required), `limit`, `offset`
 Get subcollections. Params: `collectionKey` (required), `limit`, `offset`, `recursive`.
 
 ### 3. Semantic Search (3 tools, can be disabled in preferences)
+
+**NVIDIA NIM embedding configuration**
+
+- Select provider **NVIDIA NIM** (`https://integrate.api.nvidia.com/v1`).
+- Recommended default model: `nvidia/nemotron-3.5-embed-1b` (native 2048 dimensions, same as the retired `nvidia/nemotron-3-embed-1b`). Alternative: `nvidia/nemotron-3.5-embed-8b` (native 4096 dimensions; rebuild the index after switching).
+- Asymmetric NVIDIA models (Nemotron embed / NV-EmbedQA families) automatically receive `input_type: "query"` for search queries and `input_type: "passage"` when indexing. Symmetric models (e.g. GTE/GTR) are sent without `input_type`.
+- Retired model preferences are migrated automatically: `nvidia/nemotron-3-embed-1b` -> `nvidia/nemotron-3.5-embed-1b`.
+- HTTP 410 Gone means the model has been retired; choose a supported model and rebuild the index.
 
 #### `semantic_search`
 AI-powered semantic search using embedding vectors. Finds conceptually related content even without exact keyword matches.
