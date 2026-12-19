@@ -666,13 +666,7 @@ if (mcp && mcp.api && mcp.api.unregisterAllTools) {
 
 ## 🤝 贡献指南
 
-欢迎贡献代码、报告问题或提出建议！
-
-1.  Fork 本仓库。
-2.  创建您的功能分支 (`git checkout -b feature/AmazingFeature`)。
-3.  提交您的更改 (`git commit -m 'Add some AmazingFeature'`)。
-4.  推送到分支 (`git push origin feature/AmazingFeature`)。
-5.  开启一个 Pull Request。
+欢迎贡献代码、报告问题或提出建议！请先阅读[贡献指南](CONTRIBUTING.md)。提交信息和 PR 标题采用 Conventional Commits 格式，例如 `fix(mcp): handle empty tool responses`。请在 PR 正文中说明关联问题、测试结果、影响和回退方式。
 
 ## 📄 许可证
 
