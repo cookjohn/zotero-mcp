@@ -114,6 +114,8 @@ pref-rate-limit-tpm-label = Tokens pro Minute:
 pref-rate-limit-cost-label = $/1M Tokens
 pref-rate-limit-zero-hint = 0 = unbegrenzt
 pref-section-index-label = Index
+pref-semantic-pdf-limit-label = Zeichenlimit pro PDF
+pref-semantic-pdf-limit-hint = Standardwert 50.000. 0 hebt das Limit auf. Für vorhandene PDFs den Index neu erstellen.
 
 pref-api-usage-title = API-Nutzungsstatistiken
 pref-api-usage-total-tokens = Insgesamt verwendete Tokens:

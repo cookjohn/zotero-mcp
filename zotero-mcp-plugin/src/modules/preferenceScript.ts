@@ -1,6 +1,7 @@
 import { config } from "../../package.json";
 import { getString } from "../utils/locale";
 import { ClientConfigGenerator } from "./clientConfigGenerator";
+import { DEFAULT_PDF_LIMIT, PDF_LIMIT_PREF, parsePdfLimit } from "./semantic/fullTextLimit";
 
 export async function registerPrefsScripts(_window: Window) {
   // This function is called when the prefs window is opened
@@ -161,6 +162,22 @@ function bindPrefEvents() {
   bindHtmlCheckbox(doc, `#zotero-prefpane-${config.addonRef}-mcp-server-allow-remote`, "extensions.zotero.zotero-mcp-plugin.mcp.server.allowRemote");
   bindHtmlCheckbox(doc, `#zotero-prefpane-${config.addonRef}-include-metadata`, "extensions.zotero.zotero-mcp-plugin.ui.includeMetadata");
   bindHtmlCheckbox(doc, `#zotero-prefpane-${config.addonRef}-semantic-auto-update`, "extensions.zotero.zotero-mcp-plugin.semantic.autoUpdate");
+  const pdfLimit = doc.querySelector<HTMLInputElement>("#semantic-pdf-limit");
+  if (pdfLimit) {
+    const refreshLimit = () => {
+      pdfLimit.value = String(parsePdfLimit(Zotero.Prefs.get(PDF_LIMIT_PREF, true)) ?? DEFAULT_PDF_LIMIT);
+    };
+    refreshLimit();
+    pdfLimit.addEventListener("change", () => {
+      const value = parsePdfLimit(pdfLimit.value);
+      if (value === undefined) {
+        pdfLimit.reportValidity();
+        refreshLimit();
+        return;
+      }
+      Zotero.Prefs.set(PDF_LIMIT_PREF, value, true);
+    });
+  }
   bindHtmlCheckbox(doc, `#zotero-prefpane-${config.addonRef}-custom-include-webpage`, "extensions.zotero.zotero-mcp-plugin.custom.includeWebpage");
   bindHtmlCheckbox(doc, `#zotero-prefpane-${config.addonRef}-custom-enable-compression`, "extensions.zotero.zotero-mcp-plugin.custom.enableCompression");
 

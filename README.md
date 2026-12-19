@@ -250,6 +250,8 @@ Get subcollections. Params: `collectionKey` (required), `limit`, `offset`, `recu
 
 ### 3. Semantic Search (3 tools, can be disabled in preferences)
 
+Under **Semantic Search → Index**, the PDF character limit applies separately to each attachment. It defaults to 50,000 characters. Set it to `0` for unlimited text. Rebuild the index to apply a change to previously indexed PDFs. Larger limits can increase embedding costs.
+
 **NVIDIA NIM embedding configuration**
 
 - Select provider **NVIDIA NIM** (`https://integrate.api.nvidia.com/v1`).

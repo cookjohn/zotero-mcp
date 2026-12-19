@@ -12,6 +12,7 @@ import { getEmbeddingService, EmbeddingService, EmbeddingAPIError, EmbeddingErro
 import { getVectorStore, VectorStore, SearchResult } from './vectorStore';
 import { getTextChunker, TextChunker } from './textChunker';
 import { bestHitPerItem } from './similarResults';
+import { limitPdfText, PDF_LIMIT_PREF } from './fullTextLimit';
 import { TextFormatter } from '../textFormatter';
 import { PDFProcessor } from '../pdfProcessor';
 import { extractPdfText, isNoTextLayerPdfError } from '../pdfTextExtraction';
@@ -1202,12 +1203,9 @@ export class SemanticSearchService {
                 }
 
                 if (textContent && textContent.trim().length > 0) {
-                  const maxFullTextLength = this.getMaxFullTextLength();
-                  const finalContent = textContent.length > maxFullTextLength
-                    ? textContent.substring(0, maxFullTextLength)
-                    : textContent;
-                  if (textContent.length > maxFullTextLength) {
-                    ztoolkit.log(`[SemanticSearch] extractItemContent() truncated to ${maxFullTextLength} chars`);
+                  const finalContent = limitPdfText(textContent, this.getMaxFullTextLength());
+                  if (finalContent.length < textContent.length) {
+                    ztoolkit.log(`[SemanticSearch] extractItemContent() truncated to ${finalContent.length} chars`);
                   }
                   parts.push(finalContent);
                   fullTextCount++;
@@ -1319,16 +1317,12 @@ export class SemanticSearchService {
     return { content: result, pdfExtractionFailed, pdfError, warnings };
   }
 
-  /** Pref: extensions.zotero.zotero-mcp-plugin.semantic.maxFullTextLength (0 = unlimited, default 50000) */
-  private getMaxFullTextLength(): number {
+  private getMaxFullTextLength(): unknown {
     try {
-      const raw = Zotero.Prefs.get('extensions.zotero.zotero-mcp-plugin.semantic.maxFullTextLength', true);
-      const n = parseInt(String(raw), 10);
-      if (Number.isFinite(n) && n >= 0) return n === 0 ? Number.MAX_SAFE_INTEGER : n;
+      return Zotero.Prefs.get(PDF_LIMIT_PREF, true);
     } catch {
-      // fall through to default
+      return undefined;
     }
-    return 50000;
   }
 
   /**

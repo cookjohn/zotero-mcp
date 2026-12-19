@@ -114,6 +114,8 @@ pref-rate-limit-tpm-label = 每分钟令牌数：
 pref-rate-limit-cost-label = $/1M 令牌
 pref-rate-limit-zero-hint = 0 = 不限
 pref-section-index-label = 索引
+pref-semantic-pdf-limit-label = 每个 PDF 的索引字符上限
+pref-semantic-pdf-limit-hint = 默认 50,000，设为 0 表示不限制。已有 PDF 需重建索引后生效。
 
 pref-api-usage-title = API 使用统计
 pref-api-usage-total-tokens = 累计令牌消耗：
