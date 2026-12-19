@@ -4,7 +4,8 @@ Zotero MCP 是一个开源项目，旨在通过模型上下文协议（Model Con
 _This README is also available in: [:gb: English](./README.md) | :cn: 简体中文._
 [![GitHub](https://img.shields.io/badge/GitHub-zotero--mcp-blue?logo=github)](https://github.com/cookjohn/zotero-mcp)
 [![zotero target version](https://img.shields.io/badge/Zotero-7-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org)
-[![Node.js](https://img.shields.io/badge/Node.js-18%2B-green)](https://nodejs.org)
+[![Node.js](https://img.shields.io/badge/Node.js-22-green)](https://nodejs.org)
+[![Plugin CI](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4-blue)](https://www.typescriptlang.org)
 [![Version](https://img.shields.io/badge/Version-1.7.0-brightgreen)]()
 [![EN doc](https://img.shields.io/badge/Document-English-blue.svg)](README.md)
@@ -194,13 +195,13 @@ AI 客户端 ↔ Streamable HTTP ↔ Zotero 插件（集成 MCP 服务器）
 ### 前置要求
 
 - **Zotero** 7.0 或更高版本
-- **Node.js** 18.0 或更高版本（仅用于开发）
+- **Node.js** 22.13 或更高版本（开发和单元测试使用）
 - **npm** 或 **yarn** 包管理器（仅用于开发）
 - **Git**（仅用于开发）
 
 ### 步骤 1: 安装和配置 Zotero 插件
 
-1. 前往项目的 [Releases 页面](https://github.com/cookjohn/zotero-mcp/releases) 下载最新的 `zotero-mcp-plugin-x.x.x.xpi` 文件
+1. 前往 [最新发布页面](https://github.com/cookjohn/zotero-mcp/releases/latest) 下载带版本号的 `.xpi` 文件。源码 ZIP 仅供开发使用。
 2. 在 Zotero 中，通过 `工具 -> 附加组件` 安装该 `.xpi` 文件
 3. 在 Zotero 的 `首选项 -> Zotero MCP Plugin` 标签页中，配置服务器设置：
    - **启用服务器**：启动集成的 MCP 服务器
