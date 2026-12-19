@@ -45,6 +45,8 @@ Key points:
 - Release assets: XPI (renamed to `zotero-mcp-plugin-X.Y.Z.xpi`) + `update.json`
 
 ## Code Style
+
+- Follow [CONTRIBUTING.md](../CONTRIBUTING.md) for commit subjects and PR titles. Use Conventional Commits such as `fix(mcp): handle empty tool responses`. Omit automatic tool prefixes and put any assistance disclosure in the PR body or a commit trailer.
 - Use ztoolkit.log for logging
 - Follow existing patterns in codebase
 - Chinese comments are acceptable
