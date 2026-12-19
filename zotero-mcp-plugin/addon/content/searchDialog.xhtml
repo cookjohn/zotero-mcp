@@ -33,13 +33,14 @@ type="text/css"?>
   <script type="application/javascript">
     <![CDATA[
       // ========== Localization (Fluent) ==========
-      // Keys come from addon/locale/<locale>/addon.ftl; the FTL is linked above.
+      // The scaffold namespaces Fluent IDs when building the XPI.
+      const fluentId = (key) => '__addonRef__-' + key;
       const L10N_KEYS = [
         'semantic-search-title', 'semantic-search-placeholder', 'semantic-search-btn',
-        'semantic-search-hint', 'semantic-search-close', 'semantic-search-error',
+        'semantic-search-hint', 'semantic-search-close',
         'semantic-searching', 'semantic-enter-query', 'semantic-no-results',
         'semantic-search-score', 'semantic-search-creators', 'semantic-search-year',
-        'semantic-query-label', 'semantic-query-number',
+        'semantic-query-label',
         'semantic-query-add-tooltip', 'semantic-query-remove-tooltip',
         'semantic-mode-label', 'semantic-mode-hybrid', 'semantic-mode-semantic',
         'semantic-mode-keyword', 'semantic-mode-hint-hybrid',
@@ -51,10 +52,8 @@ type="text/css"?>
         'semantic-match-both', 'semantic-match-any',
         'semantic-column-title', 'semantic-column-location', 'semantic-column-type',
         'semantic-stat-match', 'semantic-stat-semantic', 'semantic-stat-keyword',
-        'semantic-stat-both', 'semantic-stat-found',
-        'semantic-save-collection', 'semantic-saved-collection',
-        'semantic-save-failed', 'semantic-open-selected', 'semantic-untitled',
-        'semantic-table-error', 'semantic-disabled'
+        'semantic-stat-both', 'semantic-save-collection',
+        'semantic-open-selected', 'semantic-untitled', 'semantic-disabled'
       ];
 
       const L10N = Object.create(null);
@@ -67,7 +66,7 @@ type="text/css"?>
         }
         await Promise.all(L10N_KEYS.map(async (key) => {
           try {
-            L10N[key] = await bundle.formatValue(key);
+            L10N[key] = await bundle.formatValue(fluentId(key));
           } catch (e) {
             // Keep the markup fallback for this key.
           }
@@ -82,7 +81,7 @@ type="text/css"?>
       /** Formatted lookup for strings with Fluent variables. */
       async function tArgs(key, args) {
         try {
-          return await document.l10n.formatValue(key, args);
+          return await document.l10n.formatValue(fluentId(key), args);
         } catch (e) {
           return key;
         }
@@ -244,7 +243,7 @@ type="text/css"?>
             const label = row && row.querySelector('.query-label');
             if (!label || !document.l10n) continue;
             try {
-              label.setAttribute('value', await document.l10n.formatValue('semantic-query-number', { n: i }));
+              label.setAttribute('value', await tArgs('semantic-query-number', { n: i }));
             } catch (e) { /* keep the markup fallback */ }
           }
         })();
