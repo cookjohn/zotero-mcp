@@ -19,10 +19,11 @@ import {
   type OcrResult,
 } from "./types";
 
-/** Structural subset of Gecko's SubprocessInstance. */
+/** Structural subset of Gecko's InputPipe. */
 export interface OcrReadableStream {
-  read(): Promise<string | null>;
-  close(): void;
+  /** Gecko's InputPipe.read() resolves to an ArrayBuffer and to an empty one at EOF. */
+  read(): Promise<string | ArrayBuffer | ArrayBufferView | null | undefined>;
+  close(): void | Promise<void>;
 }
 
 export interface OcrProcess {
@@ -43,6 +44,8 @@ export interface OcrProcessCallOptions {
 
 export interface OcrProcessRunner {
   call(options: OcrProcessCallOptions): OcrProcess | Promise<OcrProcess>;
+  /** Resolve a bare executable name to an absolute path (Gecko Subprocess.pathSearch). */
+  pathSearch(command: string): Promise<string>;
 }
 
 export interface OcrMyPdfDeps {
@@ -76,44 +79,92 @@ export function buildOcrMyPdfArgs(input: {
   ];
 }
 
-/** Resolve the configured executable: empty means `ocrmypdf` from PATH. */
+function notInstalledError(name: string, reason?: unknown): OcrError {
+  const detail =
+    reason instanceof Error && reason.message ? ` (${reason.message})` : "";
+  return new OcrError(
+    "not_configured",
+    `OCRmyPDF is not installed or not on PATH: "${name}" could not be found${detail}. Install OCRmyPDF and make sure it is on PATH, or set its full executable path in the OCR settings.`,
+  );
+}
+
+async function searchExecutable(
+  name: string,
+  pathSearch: (command: string) => Promise<string>,
+): Promise<string> {
+  let resolved: string;
+  try {
+    resolved = (await pathSearch(name))?.trim() ?? "";
+  } catch (error) {
+    throw notInstalledError(name, error);
+  }
+  if (!resolved) {
+    throw notInstalledError(name);
+  }
+  return resolved;
+}
+
+/** Resolve the configured executable to a full path; empty means `ocrmypdf` from PATH. */
 export async function resolveOcrMyPdfCommand(
   configured: string,
   fileExists: (path: string) => Promise<boolean>,
+  pathSearch: (command: string) => Promise<string>,
 ): Promise<string> {
   const value = configured.trim();
-  if (!value) return OCRMYPDF_DEFAULT_COMMAND;
+  if (!value) {
+    return searchExecutable(OCRMYPDF_DEFAULT_COMMAND, pathSearch);
+  }
   const isPath =
     value.includes("/") || value.includes("\\") || /^[A-Za-z]:/.test(value);
-  if (isPath && !(await fileExists(value))) {
-    throw new OcrError(
-      "not_configured",
-      `OCRmyPDF executable not found: ${value}`,
-    );
+  if (isPath) {
+    if (!(await fileExists(value))) {
+      throw new OcrError(
+        "not_configured",
+        `OCRmyPDF executable not found: ${value}. Set a valid full path in the OCR settings.`,
+      );
+    }
+    return value;
   }
-  return value;
+  // Subprocess.call does not search $PATH, so map a bare name to a full path.
+  return searchExecutable(value, pathSearch);
+}
+
+function toBytes(buffer: ArrayBuffer | ArrayBufferView): Uint8Array {
+  if (ArrayBuffer.isView(buffer)) {
+    return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  }
+  return new Uint8Array(buffer);
 }
 
 async function readAll(
   stream: OcrReadableStream | null | undefined,
 ): Promise<string> {
   if (!stream) return "";
-  const chunks: string[] = [];
+  const decoder = new TextDecoder("utf-8");
+  let text = "";
   try {
     for (;;) {
       const chunk = await stream.read();
       if (chunk === null || chunk === undefined) break;
-      chunks.push(chunk);
+      if (typeof chunk === "string") {
+        if (chunk.length === 0) break;
+        text += chunk;
+        continue;
+      }
+      const bytes = toBytes(chunk);
+      if (bytes.byteLength === 0) break;
+      text += decoder.decode(bytes, { stream: true });
     }
+    text += decoder.decode();
   } catch {
     // The stream may be closed abruptly when the process is killed.
   }
   try {
-    stream.close();
+    await stream.close();
   } catch {
     // ignore
   }
-  return chunks.join("");
+  return text;
 }
 
 /** Split a sidecar text file into pages; returns page texts (empty pages dropped). */
@@ -144,6 +195,7 @@ export class OcrMyPdfProvider implements OcrProvider {
     const command = await resolveOcrMyPdfCommand(
       cfg.ocrmypdf.executable,
       this.deps.fileExists,
+      (name) => this.deps.runProcess.pathSearch(name),
     );
 
     if (!(await this.deps.fileExists(request.filePath))) {
@@ -174,100 +226,101 @@ export class OcrMyPdfProvider implements OcrProvider {
       `[OcrService] OCRmyPDF start: command=${command}, file=${request.filePath}, languages=${languages}`,
     );
 
-    let proc: OcrProcess;
-    try {
-      proc = await this.deps.runProcess.call({
-        command,
-        arguments: args,
-        stderr: "pipe",
-        stdout: "ignore",
-      });
-    } catch (error) {
-      throw new OcrError(
-        "process_error",
-        `OCRmyPDF could not be started (${command}): ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-
-    // Drain stderr concurrently so the child never blocks on a full pipe.
-    const stderrPromise = readAll(proc.stderr);
-    const timeoutMs = cfg.timeoutMs;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let timedOut = false;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        timedOut = true;
-        try {
-          proc.kill();
-        } catch {
-          // ignore
-        }
-        reject(
-          new OcrError(
-            "process_timeout",
-            `OCRmyPDF timed out after ${Math.round(timeoutMs / 1000)}s`,
-          ),
-        );
-      }, timeoutMs);
-    });
-
-    let exitCode: number;
     try {
-      const result = await Promise.race([proc.wait(), timeoutPromise]);
-      exitCode = result.exitCode;
-    } catch (error) {
-      if (timedOut || error instanceof OcrError) {
-        await stderrPromise.catch(() => "");
-        throw error;
-      }
-      const stderr = await stderrPromise.catch(() => "");
-      throw new OcrError(
-        "process_error",
-        `OCRmyPDF failed to run: ${error instanceof Error ? error.message : String(error)}${stderr ? ` — ${stderr.trim().slice(-400)}` : ""}`,
-      );
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-
-    const stderr = await stderrPromise.catch(() => "");
-
-    if (exitCode !== 0) {
-      throw new OcrError(
-        "process_error",
-        `OCRmyPDF exited with code ${exitCode}${stderr.trim() ? `: ${stderr.trim().slice(-400)}` : ""}`,
-      );
-    }
-
-    try {
-      if (!(await this.deps.fileExists(sidecarPath))) {
+      let proc: OcrProcess;
+      try {
+        proc = await this.deps.runProcess.call({
+          command,
+          arguments: args,
+          stderr: "pipe",
+          stdout: "ignore",
+        });
+      } catch (error) {
         throw new OcrError(
           "process_error",
-          "OCRmyPDF finished without producing a sidecar text file",
+          `OCRmyPDF could not be started (${command}): ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      const pages = splitSidecarPages(
-        await this.deps.readTextFile(sidecarPath),
-      );
-      if (pages.length === 0) {
-        throw new OcrError("no_text", "OCRmyPDF produced no recognized text");
+
+      // Drain stderr concurrently so the child never blocks on a full pipe.
+      const stderrPromise = readAll(proc.stderr);
+      const timeoutMs = cfg.timeoutMs;
+      let timedOut = false;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          try {
+            proc.kill();
+          } catch {
+            // ignore
+          }
+          reject(
+            new OcrError(
+              "process_timeout",
+              `OCRmyPDF timed out after ${Math.round(timeoutMs / 1000)}s`,
+            ),
+          );
+        }, timeoutMs);
+      });
+
+      let exitCode: number;
+      try {
+        const result = await Promise.race([proc.wait(), timeoutPromise]);
+        exitCode = result.exitCode;
+      } catch (error) {
+        if (timedOut || error instanceof OcrError) {
+          await stderrPromise.catch(() => "");
+          throw error;
+        }
+        const stderr = await stderrPromise.catch(() => "");
+        throw new OcrError(
+          "process_error",
+          `OCRmyPDF failed to run: ${error instanceof Error ? error.message : String(error)}${stderr ? ` — ${stderr.trim().slice(-400)}` : ""}`,
+        );
       }
-      this.deps.log(
-        `[OcrService] OCRmyPDF done: pages=${pages.length}, chars=${pages.join("").length}`,
-      );
-      return {
-        text: pages.join("\n\n"),
-        provider: this.id,
-        pages: pages.length,
-        warnings: [],
-        usage: { pages: pages.length },
-      };
-    } catch (error) {
-      if (error instanceof OcrError) throw error;
-      throw new OcrError(
-        "process_error",
-        `OCRmyPDF sidecar could not be read: ${error instanceof Error ? error.message : String(error)}`,
-      );
+
+      const stderr = await stderrPromise.catch(() => "");
+
+      if (exitCode !== 0) {
+        throw new OcrError(
+          "process_error",
+          `OCRmyPDF exited with code ${exitCode}${stderr.trim() ? `: ${stderr.trim().slice(-400)}` : ""}`,
+        );
+      }
+
+      try {
+        if (!(await this.deps.fileExists(sidecarPath))) {
+          throw new OcrError(
+            "process_error",
+            "OCRmyPDF finished without producing a sidecar text file",
+          );
+        }
+        const pages = splitSidecarPages(
+          await this.deps.readTextFile(sidecarPath),
+        );
+        if (pages.length === 0) {
+          throw new OcrError("no_text", "OCRmyPDF produced no recognized text");
+        }
+        this.deps.log(
+          `[OcrService] OCRmyPDF done: pages=${pages.length}, chars=${pages.join("").length}`,
+        );
+        return {
+          text: pages.join("\n\n"),
+          provider: this.id,
+          pages: pages.length,
+          warnings: [],
+          usage: { pages: pages.length },
+        };
+      } catch (error) {
+        if (error instanceof OcrError) throw error;
+        throw new OcrError(
+          "process_error",
+          `OCRmyPDF sidecar could not be read: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     } finally {
+      if (timer) clearTimeout(timer);
       try {
         await this.deps.removeFile(sidecarPath);
       } catch {
@@ -279,21 +332,25 @@ export class OcrMyPdfProvider implements OcrProvider {
 
 declare const ChromeUtils: any;
 
+function getGeckoSubprocess(): any {
+  try {
+    return ChromeUtils.importESModule(
+      "resource://gre/modules/Subprocess.sys.mjs",
+    ).Subprocess;
+  } catch {
+    return ChromeUtils.importESModule("resource://gre/modules/Subprocess.jsm")
+      .Subprocess;
+  }
+}
+
 /** Gecko Subprocess runner (Zotero 7+/10). */
 export function createGeckoProcessRunner(): OcrProcessRunner {
   return {
     call(options) {
-      let Subprocess: any;
-      try {
-        ({ Subprocess } = ChromeUtils.importESModule(
-          "resource://gre/modules/Subprocess.sys.mjs",
-        ));
-      } catch {
-        ({ Subprocess } = ChromeUtils.importESModule(
-          "resource://gre/modules/Subprocess.jsm",
-        ));
-      }
-      return Subprocess.call(options);
+      return getGeckoSubprocess().call(options);
+    },
+    pathSearch(command) {
+      return getGeckoSubprocess().pathSearch(command);
     },
   };
 }
