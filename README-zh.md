@@ -622,6 +622,8 @@ if (mcp && mcp.api && mcp.api.unregisterAllTools) {
 - 检查防火墙设置，允许 Zotero 进行网络通信
 - 确认 URL 格式正确：`http://127.0.0.1:23120/mcp`
 
+插件通过 POST 处理 MCP 调用。浏览器直接访问 `/mcp` 会返回端点说明。请求独立 SSE 事件流的 GET 会收到 `405`，这是预期行为。默认每分钟汇总一次有流量时的请求计数。如需逐条排查，可在 Zotero 配置编辑器中将 `extensions.zotero.zotero-mcp-plugin.mcp.server.trace` 设为 `true`。
+
 #### 3. Claude Desktop 无法识别工具
 
 **问题**: Claude 不显示 Zotero 相关工具

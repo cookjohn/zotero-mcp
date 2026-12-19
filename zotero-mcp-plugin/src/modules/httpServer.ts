@@ -1,6 +1,7 @@
 import { StreamableMCPServer } from "./streamableMCPServer";
 import { serverPreferences } from "./serverPreferences";
 import { testMCPIntegration } from "./mcpTest";
+import { requestsEventStream } from "./mcpTransport";
 import { version as pluginVersion } from "../../package.json";
 import {
   readHttpRequest,
@@ -35,6 +36,7 @@ export class HttpServer {
   private sessionCleanupInterval: ReturnType<typeof setInterval> | null = null;
   // Track active transports to close them on shutdown
   private activeTransports: Set<any> = new Set();
+  private traffic = { connections: 0, mcpGet: 0, streamsDeclined: 0, mcpPost: 0 };
 
   public isServerRunning(): boolean {
     return this.isRunning;
@@ -173,8 +175,12 @@ export class HttpServer {
       for (const [sessionId, session] of this.activeSessions.entries()) {
         if (now.getTime() - session.lastActivity.getTime() > this.sessionTimeout) {
           this.activeSessions.delete(sessionId);
-          ztoolkit.log(`[HttpServer] Cleaned up expired session: ${sessionId}`);
         }
+      }
+      if (this.traffic.connections) {
+        const { connections, mcpGet, streamsDeclined, mcpPost } = this.traffic;
+        ztoolkit.log(`[HttpServer] Last minute: ${connections} connections, /mcp GET=${mcpGet} (SSE declined=${streamsDeclined}), POST=${mcpPost}`);
+        this.traffic = { connections: 0, mcpGet: 0, streamsDeclined: 0, mcpPost: 0 };
       }
     }, 60000); // Check every minute
   }
@@ -228,6 +234,9 @@ export class HttpServer {
     
     let headers = baseHeaders;
     
+    if (result.status === 405 && result.headers?.Allow) {
+      headers += `Allow: ${result.headers.Allow}\r\n`;
+    }
     // Add session ID for MCP requests
     if (sessionId) {
       headers += `Mcp-Session-Id: ${sessionId}\r\n`;
@@ -253,7 +262,8 @@ export class HttpServer {
       // Track this transport for cleanup on shutdown
       this.activeTransports.add(transport);
 
-      ztoolkit.log(`[HttpServer] New connection accepted from transport: ${transport.host || 'unknown'}:${transport.port || 'unknown'}`);
+      const started = Date.now();
+      this.traffic.connections++;
 
       try {
         input = transport.openInputStream(0, 0, 0);
@@ -297,10 +307,6 @@ export class HttpServer {
           );
         }
 
-        ztoolkit.log(
-          `[HttpServer] Total bytes read: ${totalBytesRead}, header bytes: ${getByteLength(headerText)}, body bytes: ${contentLength}`,
-        );
-
         // Handle empty connections (likely health checks or probes)
         if (totalBytesRead === 0 && headerText.length === 0) {
           ztoolkit.log(
@@ -343,14 +349,11 @@ export class HttpServer {
         }
 
         const requestLine = headerText.split("\r\n")[0];
-        ztoolkit.log(
-          `[HttpServer] Received request: ${requestLine} (${totalBytesRead} bytes)`,
-        );
 
         // 验证请求格式
         if (!requestLine || !requestLine.includes("HTTP/")) {
           ztoolkit.log(
-            `[HttpServer] Invalid request format - RequestLine: "${requestLine || '<empty>'}", TotalBytes: ${totalBytesRead}, HeaderLength: ${headerText.length}, RequestPreview: "${headerText.substring(0, 100).replace(/\r?\n/g, '\\n')}"`,
+            `[HttpServer] Invalid request format (${totalBytesRead} bytes)`,
             "error",
           );
           try {
@@ -392,27 +395,26 @@ export class HttpServer {
           // Extract existing session ID or create new one for MCP requests.
           // Matched against headers only - a body must never be able to
           // supply a header value.
+          const streamRequested = requestsEventStream(method, path, headerText);
+          if (path === "/mcp" && method === "GET") this.traffic.mcpGet++;
+          if (path === "/mcp" && method === "POST") this.traffic.mcpPost++;
           let sessionId: string | undefined;
-          const mcpSessionHeader = headerText.match(/Mcp-Session-Id:\s*([^\r\n]+)/i);
-          
-          if (path === "/mcp" || (path.startsWith("/mcp/") && !path.includes(".well-known"))) {
+          if (!streamRequested && (path === "/mcp" || (path.startsWith("/mcp/") && !path.includes(".well-known")))) {
+            const mcpSessionHeader = headerText.match(/^Mcp-Session-Id:[ \t]*([^\r\n]+)/im);
             if (mcpSessionHeader && mcpSessionHeader[1]) {
               sessionId = mcpSessionHeader[1].trim();
               this.updateSessionActivity(sessionId);
-              ztoolkit.log(`[HttpServer] Using existing MCP session: ${sessionId}`);
             } else {
               sessionId = this.generateSessionId();
               this.activeSessions.set(sessionId, {
                 createdAt: new Date(),
                 lastActivity: new Date()
               });
-              ztoolkit.log(`[HttpServer] Created new MCP session: ${sessionId}`);
             }
           }
 
           // Determine if connection should be kept alive
           const keepAlive = this.shouldKeepAlive(headerText, path);
-          ztoolkit.log(`[HttpServer] Keep-alive for ${path}: ${keepAlive}`);
 
           let result;
 
@@ -429,6 +431,16 @@ export class HttpServer {
                   body: JSON.stringify({ error: "MCP server not enabled" }),
                 };
               }
+            } else if (streamRequested) {
+              // No standalone SSE listener. A short-lived 200 response causes
+              // some clients to reopen the stream immediately.
+              this.traffic.streamsDeclined++;
+              result = {
+                status: 405,
+                statusText: "Method Not Allowed",
+                headers: { Allow: "POST" },
+                body: JSON.stringify({ error: "Standalone SSE streams are not supported. Use POST for MCP requests." }),
+              };
             } else if (method === "GET") {
               // Handle GET request to MCP endpoint - show endpoint info
               result = {
@@ -534,7 +546,9 @@ export class HttpServer {
             `Content-Length: ${byteLength}\r\n` +
             "\r\n";
 
-          ztoolkit.log(`[HttpServer] Sending response: ${byteLength} bytes (chars: ${body.length})`);
+          if (serverPreferences.isHttpTraceEnabled()) {
+            ztoolkit.log(`[HttpServer] ${method} ${path} -> ${result.status} (${totalBytesRead} bytes in, ${byteLength} bytes out, ${Date.now() - started} ms)`);
+          }
 
           // Write headers (ASCII only, so length is safe)
           output.write(finalHeaders, finalHeaders.length);
@@ -601,12 +615,15 @@ export class HttpServer {
       } finally {
         // Remove transport from tracking
         this.activeTransports.delete(transport);
+        const duration = Date.now() - started;
+        if (duration >= 1000) {
+          ztoolkit.log(`[HttpServer] Slow request: ${duration} ms`, "warn");
+        }
 
         // 确保资源清理
         try {
           if (output) {
             output.close();
-            ztoolkit.log(`[HttpServer] Output stream closed`);
           }
         } catch (e) {
           ztoolkit.log(
@@ -618,7 +635,6 @@ export class HttpServer {
         try {
           if (input) {
             input.close();
-            ztoolkit.log(`[HttpServer] Input stream closed`);
           }
         } catch (e) {
           ztoolkit.log(

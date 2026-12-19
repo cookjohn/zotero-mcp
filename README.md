@@ -77,7 +77,9 @@ Simply put, Zotero MCP is a bridge connecting your AI client (like Cherry Studio
 
 #### Streamable HTTP Connection
 
-The plugin uses Streamable HTTP, which enables real-time bidirectional communication with AI clients:
+The plugin accepts MCP requests over HTTP POST. A browser GET shows endpoint information. A GET requesting `text/event-stream` returns `405` because the plugin does not offer a standalone SSE stream.
+
+For troubleshooting, set `extensions.zotero.zotero-mcp-plugin.mcp.server.trace` to `true` in Zotero's Config Editor to log individual requests. By default the server summarizes traffic once per active minute.
 
 1. **Enable Server** in the Zotero plugin preferences
 2. **Generate Client Configuration** by clicking the button in plugin preferences
