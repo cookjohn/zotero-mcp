@@ -232,6 +232,10 @@ class ServerPreferences {
     }
   }
 
+  public isHttpTraceEnabled(): boolean {
+    return Zotero.Prefs.get(`${PREFS_PREFIX}.mcp.server.trace`, true) === true;
+  }
+
   public isRemoteAccessAllowed(): boolean {
     const DEFAULT_ALLOW_REMOTE = false;
     try {
