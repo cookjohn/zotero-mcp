@@ -35,6 +35,7 @@ export type EmbeddingErrorType =
   | 'auth'            // Authentication error (401, 403)
   | 'invalid_request' // Invalid request (400)
   | 'payload_too_large' // Payload too large (413)
+  | 'model_retired'   // Model retired / removed (410 Gone)
   | 'server'          // Server error (5xx)
   | 'config'          // Configuration error (API not configured)
   | 'paused'          // Indexing was paused by user
@@ -89,6 +90,8 @@ export class EmbeddingAPIError extends Error {
         return 'API 请求无效，请检查配置 / Invalid API request, please check configuration';
       case 'payload_too_large':
         return '请求数据过大，正在自动减小批次重试 / Payload too large, auto-reducing batch size and retrying';
+      case 'model_retired':
+        return `Embedding 模型已下线 (410 Gone)，请更换为受支持的模型 / Embedding model has been retired (410 Gone), please switch to a supported model`;
       case 'server':
         return 'API 服务器错误，请稍后重试 / API server error, please try again later';
       case 'config':
@@ -138,7 +141,16 @@ export interface RateLimitConfig {
 /**
  * API provider type for auto-detection
  */
-export type ApiProviderType = 'auto' | 'openai' | 'dashscope' | 'ollama' | 'ollama-openai';
+export type ApiProviderType = 'auto' | 'openai' | 'nvidia' | 'dashscope' | 'ollama' | 'ollama-openai';
+
+/**
+ * Input mode for asymmetric embedding models (NVIDIA NIM)
+ */
+export type EmbeddingInputType = 'query' | 'passage';
+
+export const NVIDIA_NIM_API_BASE = 'https://integrate.api.nvidia.com/v1';
+export const NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3.5-embed-1b';
+export const NVIDIA_ALTERNATIVE_MODEL = 'nvidia/nemotron-3.5-embed-8b';
 
 /**
  * Configuration for embedding API
@@ -252,6 +264,13 @@ export class EmbeddingService {
       return 'dashscope';
     }
 
+    // Check for NVIDIA NIM patterns (hosted endpoints such as integrate.api.nvidia.com)
+    // Must run before the generic /v1 OpenAI check below
+    if (/^https?:\/\/integrate\.api\.nvidia\.com(?=[:/]|$)/.test(lowerUrl)) {
+      ztoolkit.log(`[EmbeddingService] detectApiProvider: detected nvidia`);
+      return 'nvidia';
+    }
+
     // Check for OpenAI patterns
     if (lowerUrl.includes('openai.com') || lowerUrl.includes('/v1')) {
       ztoolkit.log(`[EmbeddingService] detectApiProvider: detected openai`);
@@ -261,6 +280,35 @@ export class EmbeddingService {
     // Default to OpenAI-compatible format
     ztoolkit.log(`[EmbeddingService] detectApiProvider: defaulting to openai`);
     return 'openai';
+  }
+
+  // Only an explicit selection in preferences should change the model.
+  // Equal vector dimensions do not guarantee compatible indexes.
+  public static nvidiaPresetModel(current: string): string {
+    const id = current.trim().toLowerCase();
+    if (!id || id === 'text-embedding-3-small' || id === 'nvidia/nemotron-3-embed-1b') {
+      return NVIDIA_DEFAULT_MODEL;
+    }
+    return current;
+  }
+
+  /**
+   * Whether an NVIDIA embedding model is asymmetric and requires the
+   * `input_type` request field (`query` vs `passage`).
+   * Symmetric NVIDIA models (e.g. GTE/GTR) may reject this field, so only
+   * known asymmetric families match.
+   */
+  public static requiresNvidiaInputType(model: string): boolean {
+    if (!model) return false;
+    const normalized = model.trim().toLowerCase().replace(/^nvidia\//, '');
+    if (!normalized) return false;
+    // Symmetric families must not receive input_type
+    if (/(^|[-_/])(gte|gtr)([-_/]|$)/.test(normalized)) return false;
+    // Asymmetric families: Nemotron embed models and NV-EmbedQA models
+    return (
+      /nemotron[-._a-z0-9]*embed/.test(normalized) ||
+      normalized.includes('embedqa')
+    );
   }
 
   /**
@@ -310,6 +358,15 @@ export class EmbeddingService {
           endpoint = `${baseUrl}/v1/embeddings`;
         } else {
           endpoint = `${baseUrl}/compatible-mode/v1/embeddings`;
+        }
+        break;
+
+      case 'nvidia':
+        // NVIDIA NIM OpenAI-compatible endpoint: /v1/embeddings
+        if (baseUrl.endsWith('/v1')) {
+          endpoint = `${baseUrl}/embeddings`;
+        } else {
+          endpoint = `${baseUrl}/v1/embeddings`;
         }
         break;
 
@@ -404,7 +461,7 @@ export class EmbeddingService {
 
       if (apiBase) this.config.apiBase = apiBase;
       if (apiKey) this.config.apiKey = apiKey;
-      if (model) this.config.model = model;
+      if (model) this.config.model = String(model);
       if (dimensions) this.config.dimensions = parseInt(dimensions, 10);
       if (detectedDims) this.detectedDimensions = parseInt(String(detectedDims), 10);
       if (timeoutSeconds) {
@@ -774,10 +831,10 @@ export class EmbeddingService {
    *
    * @param text - Text to embed
    * @param language - Language hint ('zh', 'en', or 'auto') - used for tracking
-   * @param isQuery - Not used for API-based embedding, kept for interface compatibility
+   * @param isQuery - True when embedding a search query (asymmetric models use input_type=query)
    * @throws {EmbeddingAPIError} When API call fails
    */
-  async embed(text: string, language?: 'zh' | 'en' | 'auto', _isQuery: boolean = false): Promise<EmbeddingResult> {
+  async embed(text: string, language?: 'zh' | 'en' | 'auto', isQuery: boolean = false): Promise<EmbeddingResult> {
     const startTime = Date.now();
     await this.initialize();
 
@@ -802,7 +859,7 @@ export class EmbeddingService {
     }
 
     try {
-      const embeddings = await this.callEmbeddingAPI([text]);
+      const embeddings = await this.callEmbeddingAPI([text], isQuery ? 'query' : 'passage');
       const embedding = embeddings[0];
 
       const elapsed = Date.now() - startTime;
@@ -887,7 +944,7 @@ export class EmbeddingService {
 
       try {
         // Call API
-        const embeddings = await this.callEmbeddingAPI(texts);
+        const embeddings = await this.callEmbeddingAPI(texts, 'passage');
 
         for (let i = 0; i < batch.length; i++) {
           const item = batch[i];
@@ -922,7 +979,7 @@ export class EmbeddingService {
               ztoolkit.log(`[EmbeddingService] Truncating oversized item ${oversizedItem.id} from ${oversizedItem.text.length} to ${MAX_SAFE_LENGTH} chars`, 'warn');
               const truncatedTexts = [oversizedItem.text.substring(0, MAX_SAFE_LENGTH)];
               try {
-                const embeddings = await this.callEmbeddingAPI(truncatedTexts);
+                const embeddings = await this.callEmbeddingAPI(truncatedTexts, 'passage');
                 const embedding = embeddings[0];
                 const lang = oversizedItem.language || this.detectLanguage(truncatedTexts[0]);
                 results.set(oversizedItem.id, {
@@ -1036,6 +1093,9 @@ export class EmbeddingService {
       if (statusCode === 401 || statusCode === 403) {
         return { type: 'auth' };
       }
+      if (statusCode === 410) {
+        return { type: 'model_retired' };
+      }
       if (statusCode === 400) {
         // Some providers (dashscope, ollama's OpenAI-compatible endpoint)
         // report context/token overflow as 400 instead of 413; classify it
@@ -1070,7 +1130,7 @@ export class EmbeddingService {
    * Call the embedding API using Zotero.HTTP
    * @throws {EmbeddingAPIError} When API call fails after all retries
    */
-  private async callEmbeddingAPI(texts: string[]): Promise<number[][]> {
+  private async callEmbeddingAPI(texts: string[], inputType: EmbeddingInputType = 'passage'): Promise<number[][]> {
     // Validate and clean input texts
     const cleanTexts = texts.map(t => t.trim()).filter(t => t.length > 0);
     if (cleanTexts.length === 0) {
@@ -1125,6 +1185,12 @@ export class EmbeddingService {
       // Add dimensions if supported by the model
       if (this.config.dimensions && this.supportsCustomDimensions()) {
         requestBody.dimensions = this.config.dimensions;
+      }
+
+      // Asymmetric NVIDIA models require input_type ("query" for search queries,
+      // "passage" for indexed documents). Symmetric models omit the field.
+      if (EmbeddingService.requiresNvidiaInputType(this.config.model)) {
+        requestBody.input_type = inputType;
       }
     }
 
@@ -1396,7 +1462,7 @@ export class EmbeddingService {
     this.detectedProvider = null;
 
     try {
-      const result = await this.embed('test', 'en');
+      const result = await this.embed('test', 'en', true);
       const provider = this.getEffectiveProvider();
       const providerLabel = this.getProviderLabel(provider);
 
@@ -1421,6 +1487,7 @@ export class EmbeddingService {
     switch (provider) {
       case 'ollama': return 'Ollama (Native API)';
       case 'ollama-openai': return 'Ollama (OpenAI Compatible)';
+      case 'nvidia': return 'NVIDIA NIM';
       case 'openai': return 'OpenAI Compatible';
       default: return provider;
     }

@@ -453,6 +453,11 @@ const EMBEDDING_PROVIDER_PRESETS: Record<string, { apiBase: string; modelPlaceho
     modelPlaceholder: "BAAI/bge-m3",
     needsApiKey: true
   },
+  nvidia: {
+    apiBase: "https://integrate.api.nvidia.com/v1",
+    modelPlaceholder: "nvidia/nemotron-3.5-embed-1b",
+    needsApiKey: true
+  },
   voyage: {
     apiBase: "https://api.voyageai.com/v1",
     modelPlaceholder: "voyage-3-lite",
@@ -591,9 +596,18 @@ function bindEmbeddingSettings(doc: Document) {
           Zotero.Prefs.set("extensions.zotero.zotero-mcp-plugin.embedding.apiBase", preset.apiBase, true);
         }
 
-        // Update model placeholder hint (don't change the value)
+        // Apply the preset hint, preserving user-defined model IDs
         if (modelInput) {
           modelInput.placeholder = preset.modelPlaceholder;
+          if (provider === "nvidia") {
+            const { EmbeddingService } = require("./semantic/embeddingService");
+            const model = EmbeddingService.nvidiaPresetModel(modelInput.value);
+            if (model !== modelInput.value) {
+              modelInput.value = model;
+              // Use the same dimension reset and reindex warning as manual edits.
+              modelInput.dispatchEvent(new doc.defaultView!.Event("change"));
+            }
+          }
         }
 
         // Update API key placeholder hint based on whether it's needed
@@ -691,6 +705,7 @@ function bindEmbeddingSettings(doc: Document) {
       const { EmbeddingService } = require("./semantic/embeddingService");
       const detectedProvider = EmbeddingService.detectApiProvider(apiBase);
       const isOllamaNative = detectedProvider === 'ollama';
+      const requiresInputType = EmbeddingService.requiresNvidiaInputType(model);
 
       let ollamaModelInfo: { name?: string; size?: number; parameter_size?: string } | null = null;
       let timeoutMilliseconds = (getEmbeddingTimeoutSeconds() || 30) * 1000
@@ -777,6 +792,7 @@ function bindEmbeddingSettings(doc: Document) {
           body: JSON.stringify({
             model: model,
             input: ["test"],
+            ...(requiresInputType ? { input_type: "query" } : {}),
             // Send the same dimensions indexing will use, otherwise detected
             // dims diverge from index dims into a permanent mismatch (#62)
             ...((supportsCustomDimensions(model) && parseInt(dimensionsInput?.value || "", 10) > 0)
@@ -809,6 +825,7 @@ function bindEmbeddingSettings(doc: Document) {
           401: getString("pref-embedding-test-error-401" as any) || "Authentication failed - check your API key",
           403: getString("pref-embedding-test-error-403" as any) || "Access forbidden - check API key permissions",
           404: getString("pref-embedding-test-error-404" as any) || "Endpoint not found - check API base URL",
+          410: getString("pref-embedding-test-error-410" as any) || "Model retired (410 Gone) - choose a supported model",
           429: getString("pref-embedding-test-error-429" as any) || "Rate limited - try again later",
           500: getString("pref-embedding-test-error-5xx" as any) || "Server error - try again later",
           502: getString("pref-embedding-test-error-5xx" as any) || "Server error - try again later",
@@ -927,6 +944,7 @@ function bindEmbeddingSettings(doc: Document) {
           401: getString("pref-embedding-test-error-401" as any) || "Authentication failed - check your API key",
           403: getString("pref-embedding-test-error-403" as any) || "Access forbidden - check API key permissions",
           404: getString("pref-embedding-test-error-404" as any) || "Endpoint not found - check API base URL",
+          410: getString("pref-embedding-test-error-410" as any) || "Model retired (410 Gone) - choose a supported model",
           429: getString("pref-embedding-test-error-429" as any) || "Rate limited - try again later",
           500: getString("pref-embedding-test-error-5xx" as any) || "Server error - try again later",
           502: getString("pref-embedding-test-error-5xx" as any) || "Server error - try again later",
@@ -1845,6 +1863,7 @@ function bindSemanticStatsSettings(doc: Document) {
             'rate_limit': getString("pref-semantic-index-error-rate-limit" as any) || 'API rate limit exceeded, please try again later',
             'auth': getString("pref-semantic-index-error-auth" as any) || 'API authentication failed, please check your API key',
             'invalid_request': getString("pref-semantic-index-error-invalid-request" as any) || 'Invalid API request, please check configuration',
+            'model_retired': getString("pref-semantic-index-error-model-retired" as any) || 'Embedding model has been retired (410 Gone), please switch to a supported model',
             'server': getString("pref-semantic-index-error-server" as any) || 'API server error, please try again later',
             'config': getString("pref-semantic-index-error-config" as any) || 'Configuration error, please check API settings',
             'unknown': getString("pref-semantic-index-error-unknown" as any) || 'Unknown error'
