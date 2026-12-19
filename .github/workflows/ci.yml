@@ -1,0 +1,70 @@
+name: Plugin CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: zotero-mcp-plugin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: zotero-mcp-plugin/package-lock.json
+      - run: npm ci
+      - run: npm run test:unit
+      - name: Build XPI and check TypeScript
+        run: npm run build
+      - name: Stage versioned XPI and check the update manifest
+        run: node scripts/stage-release.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zotero-mcp-plugin
+          path: zotero-mcp-plugin/.scaffold/release/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'cookjohn/zotero-mcp'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zotero-mcp-plugin
+          path: release
+      - name: Publish the tested artifact for this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          channel=()
+          manifest=update.json
+          if [[ "$tag" == *-beta.* ]]; then
+            channel+=(--prerelease)
+            manifest=update-beta.json
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$tag" --generate-notes "${channel[@]}" \
+            "release/zotero-mcp-plugin-${tag#v}.xpi" "release/$manifest"

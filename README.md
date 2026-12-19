@@ -4,7 +4,8 @@ Zotero MCP is an open-source project designed to seamlessly integrate powerful A
 _This README is also available in: [:cn: 简体中文](./README-zh.md) | :gb: English._
 [![GitHub](https://img.shields.io/badge/GitHub-zotero--mcp-blue?logo=github)](https://github.com/cookjohn/zotero-mcp)
 [![zotero target version](https://img.shields.io/badge/Zotero-7-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org)
-[![Node.js](https://img.shields.io/badge/Node.js-18%2B-green)](https://nodejs.org)
+[![Node.js](https://img.shields.io/badge/Node.js-22-green)](https://nodejs.org)
+[![Plugin CI](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4-blue)](https://www.typescriptlang.org)
 [![Version](https://img.shields.io/badge/Version-1.7.0-brightgreen)]()
 [![EN doc](https://img.shields.io/badge/Document-English-blue.svg)](README.md)
@@ -107,13 +108,13 @@ For detailed client-specific configuration instructions, see the [Chinese README
 ### Prerequisites
 
 - **Zotero** 7.0 or higher
-- **Node.js** 18.0 or higher
+- **Node.js** 22.13 or newer for development and unit tests
 - **npm** or **yarn**
 - **Git**
 
 ### Step 1: Install and Configure the Zotero Plugin
 
-1.  Download the latest `zotero-mcp-plugin.xpi` from the [Releases Page](https://github.com/cookjohn/zotero-mcp/releases).
+1.  Download the versioned `.xpi` from [Releases](https://github.com/cookjohn/zotero-mcp/releases/latest). The source ZIP is for development.
 2.  Install it in Zotero via `Tools -> Add-ons`.
 3.  Enable the server in `Preferences -> Zotero MCP Plugin`.
 
