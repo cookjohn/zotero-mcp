@@ -465,6 +465,12 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | `fields` | object | 要更新的字段（title/abstractNote/date/url/DOI/language 等） |
 | `creators` | array | 替换作者列表，每项包含 creatorType/firstName/lastName 或 name |
 
+#### 从另一台电脑上传附件
+
+如果文件位于客户端电脑上，启用写入功能后，可通过已认证的隧道连接 Zotero 回环端口。向 `POST /mcp/attachments?parentKey=ABCD2345&fileName=paper.pdf` 发送原始文件内容并提供 Content-Length。请将示例键替换为普通父条目的键，文件名需经过 URL 编码。可选参数有 `libraryID` 和 `title`。上传成功后返回 HTTP 201 和新附件的 `attachmentKey`。
+
+默认文件上限为 50 MiB，可通过 `extensions.zotero.zotero-mcp-plugin.upload.maxBytes` 调整。即使启用了远程访问，此接口也只接受不带 Origin 请求头的回环连接。
+
 #### `write_item`
 创建新的文献条目、重新关联附件，或将本地文件导入为附件。
 

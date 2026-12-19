@@ -288,6 +288,12 @@ Add, remove, or replace tags on items.
 Update metadata fields on items (title, abstract, date, DOI, creators, etc.).
 - `itemKey` (required), `fields`, `creators`
 
+#### Upload a file from another computer
+
+When the file is on the client machine, enable writes and use an authenticated tunnel to Zotero's loopback port. Send the raw file with a known length to `POST /mcp/attachments?parentKey=ABCD2345&fileName=paper.pdf`. Replace the example key with a regular parent item's key and URL-encode the filename. Optional parameters are `libraryID` and `title`. A successful upload returns HTTP 201 and the new `attachmentKey`.
+
+The default file limit is 50 MiB (`extensions.zotero.zotero-mcp-plugin.upload.maxBytes`). Only loopback connections without an Origin header are accepted, even when remote access is enabled.
+
 #### `write_item`
 Create new items, reparent existing attachments, or import local files as attachments.
 - `action` (required: create/reparent/import), `itemType`, `fields`, `creators`, `tags`, `attachmentKeys`, `parentKey`, `filePath`, `parentItemKey`, `title`, `linkMode` (import: `imported_file` copies into Zotero storage, `linked_file` links in place — personal library only), `libraryID`
