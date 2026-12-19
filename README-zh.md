@@ -399,6 +399,8 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 
 ### 三、语义搜索（3 个，可在偏好设置中禁用）
 
+在**语义搜索 → 索引**中，可设置每个 PDF 附件参与索引的字符上限。默认 50,000 个字符，设为 `0` 表示不限制。已有索引需要重建才能应用新设置。提高上限可能增加向量化费用。
+
 **NVIDIA NIM Embedding 配置**
 
 - 服务商选择 **NVIDIA NIM**（`https://integrate.api.nvidia.com/v1`）。

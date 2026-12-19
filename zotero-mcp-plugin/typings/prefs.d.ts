@@ -10,6 +10,7 @@ declare namespace _ZoteroTypes {
       "mcp.server.enabled": boolean;
       "mcp.server.port": number;
       "upload.maxBytes": number;
+      "semantic.maxFullTextLength": number;
     };
   }
 }

@@ -114,6 +114,8 @@ pref-rate-limit-tpm-label = Tokens par minute :
 pref-rate-limit-cost-label = $/1M Tokens
 pref-rate-limit-zero-hint = 0 = illimite
 pref-section-index-label = Index
+pref-semantic-pdf-limit-label = Limite de caractères par PDF
+pref-semantic-pdf-limit-hint = La limite par défaut est de 50 000 caractères. Saisissez 0 pour la supprimer. Reconstruisez l’index pour appliquer ce réglage aux PDF existants.
 
 pref-api-usage-title = Statistiques d'utilisation de l'API
 pref-api-usage-total-tokens = Total de tokens utilises :

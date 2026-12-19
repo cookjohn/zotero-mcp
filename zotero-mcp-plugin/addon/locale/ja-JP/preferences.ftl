@@ -108,6 +108,8 @@ pref-rate-limit-tpm-label = トークン数/分:
 pref-rate-limit-cost-label = $/1Mトークン
 pref-rate-limit-zero-hint = 0 = 無制限
 pref-section-index-label = インデックス
+pref-semantic-pdf-limit-label = PDF ごとの文字数上限
+pref-semantic-pdf-limit-hint = 既定値は 50,000 文字です。0 で無制限になります。既存の PDF に適用するにはインデックスを再構築してください。
 pref-api-usage-title = API使用統計
 pref-api-usage-total-tokens = 合計使用トークン数:
 pref-api-usage-total-requests = 合計APIリクエスト数:

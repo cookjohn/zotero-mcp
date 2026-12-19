@@ -204,6 +204,8 @@ export type FluentMessageId =
   | 'pref-semantic-index-resume-button-text'
   | 'pref-semantic-index-retry-failed-button-text'
   | 'pref-semantic-index-started'
+  | 'pref-semantic-pdf-limit-hint'
+  | 'pref-semantic-pdf-limit-label'
   | 'pref-semantic-stats-cache-size'
   | 'pref-semantic-stats-cached-items'
   | 'pref-semantic-stats-db-corrupted'
