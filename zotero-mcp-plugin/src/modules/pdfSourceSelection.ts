@@ -14,7 +14,9 @@ export type PdfTextSource =
   | "zotero_cache"
   | "zotero_cache_partial"
   | "pdf_worker"
-  | "pdf_worker_timeout";
+  | "pdf_worker_timeout"
+  /** Text recovered by the opt-in OCR fallback for PDFs without a text layer (#136). */
+  | "ocr";
 
 export interface PdfSourceInput {
   cachedText: string | null;

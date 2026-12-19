@@ -32,6 +32,16 @@
     <!-- Semantic search settings -->
     <preference id="extensions.zotero.zotero-mcp-plugin.semantic.enabled" name="extensions.zotero.zotero-mcp-plugin.semantic.enabled" type="bool" />
     <preference id="extensions.zotero.zotero-mcp-plugin.semantic.autoUpdate" name="extensions.zotero.zotero-mcp-plugin.semantic.autoUpdate" type="bool" />
+    <!-- Optional OCR for PDFs without a text layer (#136); disabled by default -->
+    <preference id="extensions.zotero.zotero-mcp-plugin.ocr.enabled" name="extensions.zotero.zotero-mcp-plugin.ocr.enabled" type="bool" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.ocr.provider" name="extensions.zotero.zotero-mcp-plugin.ocr.provider" type="string" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.ocr.timeoutSeconds" name="extensions.zotero.zotero-mcp-plugin.ocr.timeoutSeconds" type="int" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.ocr.maxFileSizeMB" name="extensions.zotero.zotero-mcp-plugin.ocr.maxFileSizeMB" type="int" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.ocr.deepseek.apiKey" name="extensions.zotero.zotero-mcp-plugin.ocr.deepseek.apiKey" type="string" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.ocr.deepseek.endpoint" name="extensions.zotero.zotero-mcp-plugin.ocr.deepseek.endpoint" type="string" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.ocr.deepseek.purpose" name="extensions.zotero.zotero-mcp-plugin.ocr.deepseek.purpose" type="string" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.ocr.ocrmypdf.executable" name="extensions.zotero.zotero-mcp-plugin.ocr.ocrmypdf.executable" type="string" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.ocr.ocrmypdf.languages" name="extensions.zotero.zotero-mcp-plugin.ocr.ocrmypdf.languages" type="string" />
   </preferences>
 
   <html:style>
@@ -618,6 +628,105 @@
                     preference="extensions.zotero.zotero-mcp-plugin.embedding.costPer1M"
                     placeholder="0.02"
                   />
+                </html:div>
+              </html:div>
+            </html:div>
+          </html:div>
+
+          <!-- Collapsible: OCR for scanned PDFs (#136, default off) -->
+          <html:div class="zmp-ex" style="margin-top:16px" id="ocr-panel">
+            <html:div class="zmp-ex-h" id="ocr-toggle">
+              <html:span class="zmp-ex-a">▶</html:span>
+              <html:span class="zmp-ex-t" data-l10n-id="pref-ocr-title"></html:span>
+              <html:span class="zmp-ex-m" id="ocr-summary"></html:span>
+            </html:div>
+            <html:div class="zmp-ex-b">
+              <html:div class="zmp-sw">
+                <html:div>
+                  <html:div class="zmp-sw-text" data-l10n-id="pref-ocr-enable-text"></html:div>
+                  <html:div class="zmp-sw-sub" data-l10n-id="pref-ocr-enable-sub"></html:div>
+                </html:div>
+                <html:label class="zmp-tog">
+                  <html:input type="checkbox"
+                    id="zotero-prefpane-__addonRef__-ocr-enabled"
+                  />
+                  <html:span class="zmp-tog-track"></html:span>
+                </html:label>
+              </html:div>
+
+              <html:div id="ocr-settings-container">
+                <html:div class="zmp-fg">
+                  <html:label class="zmp-fl" data-l10n-id="pref-ocr-provider-label"></html:label>
+                  <html:select class="zmp-fi" style="max-width: 240px"
+                    id="zotero-prefpane-__addonRef__-ocr-provider"
+                  >
+                    <html:option value="deepseek" data-l10n-id="pref-ocr-provider-deepseek"></html:option>
+                    <html:option value="ocrmypdf" data-l10n-id="pref-ocr-provider-ocrmypdf"></html:option>
+                  </html:select>
+                </html:div>
+
+                <!-- DeepSeek (cloud) -->
+                <html:div id="ocr-deepseek-settings">
+                  <html:div class="zmp-fg">
+                    <html:label class="zmp-fl" data-l10n-id="pref-ocr-deepseek-api-key-label"></html:label>
+                    <html:input type="password" class="zmp-fi zmp-fi-l zmp-fi-mono"
+                      id="zotero-prefpane-__addonRef__-ocr-deepseek-api-key"
+                      placeholder="sk-..."
+                    />
+                    <html:div class="zmp-fh" data-l10n-id="pref-ocr-deepseek-privacy-hint"></html:div>
+                  </html:div>
+                  <html:div class="zmp-fg">
+                    <html:label class="zmp-fl" data-l10n-id="pref-ocr-deepseek-endpoint-label"></html:label>
+                    <html:input type="text" class="zmp-fi zmp-fi-l zmp-fi-mono"
+                      id="zotero-prefpane-__addonRef__-ocr-deepseek-endpoint"
+                      placeholder="https://api.deepseek.com/v1/tools/ocr"
+                    />
+                  </html:div>
+                </html:div>
+
+                <!-- OCRmyPDF (local) -->
+                <html:div id="ocr-ocrmypdf-settings">
+                  <html:div class="zmp-fg">
+                    <html:label class="zmp-fl" data-l10n-id="pref-ocr-ocrmypdf-executable-label"></html:label>
+                    <html:input type="text" class="zmp-fi zmp-fi-l zmp-fi-mono"
+                      id="zotero-prefpane-__addonRef__-ocr-ocrmypdf-executable"
+                      placeholder="ocrmypdf"
+                    />
+                    <html:div class="zmp-fh" data-l10n-id="pref-ocr-ocrmypdf-executable-hint"></html:div>
+                  </html:div>
+                  <html:div class="zmp-fg">
+                    <html:label class="zmp-fl" data-l10n-id="pref-ocr-ocrmypdf-languages-label"></html:label>
+                    <html:input type="text" class="zmp-fi zmp-fi-mono"
+                      id="zotero-prefpane-__addonRef__-ocr-ocrmypdf-languages"
+                      placeholder="eng+chi_sim"
+                    />
+                    <html:div class="zmp-fh" data-l10n-id="pref-ocr-ocrmypdf-languages-hint"></html:div>
+                  </html:div>
+                </html:div>
+
+                <html:div class="zmp-f2">
+                  <html:div class="zmp-fg">
+                    <html:label class="zmp-fl" data-l10n-id="pref-ocr-timeout-label"></html:label>
+                    <html:input type="number" class="zmp-fi zmp-fi-s"
+                      id="zotero-prefpane-__addonRef__-ocr-timeout"
+                      min="30" max="3600" placeholder="300"
+                    />
+                    <html:div class="zmp-fh" data-l10n-id="pref-ocr-timeout-hint"></html:div>
+                  </html:div>
+                  <html:div class="zmp-fg">
+                    <html:label class="zmp-fl" data-l10n-id="pref-ocr-max-file-size-label"></html:label>
+                    <html:input type="number" class="zmp-fi zmp-fi-s"
+                      id="zotero-prefpane-__addonRef__-ocr-max-file-size"
+                      min="1" max="2048" placeholder="100"
+                    />
+                    <html:div class="zmp-fh" data-l10n-id="pref-ocr-max-file-size-hint"></html:div>
+                  </html:div>
+                </html:div>
+
+                <html:div class="zmp-fh" data-l10n-id="pref-ocr-reindex-hint"></html:div>
+                <html:div class="zmp-bg">
+                  <html:button class="zmp-b" id="clear-ocr-cache-button" data-l10n-id="pref-ocr-clear-cache-button-text"></html:button>
+                  <html:span id="ocr-message" style="font-size:12px; line-height:30px"></html:span>
                 </html:div>
               </html:div>
             </html:div>

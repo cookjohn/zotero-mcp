@@ -425,6 +425,11 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 #### `semantic_status`
 查看语义搜索服务的状态、索引统计和覆盖率。无需参数。
 
+**扫描版 PDF 的 OCR（可选，默认关闭）。** 没有文本层的 PDF（纯图片扫描件）在索引和读取内容时会被跳过并记录警告。在语义搜索设置中启用「扫描版 PDF 的 OCR」后可先进行文字识别：
+- *DeepSeek OCR*（云端）：需要 DeepSeek API 密钥；扫描版 PDF 会上传到 DeepSeek，并按识别页数计费。
+- *OCRmyPDF*（本地）：调用用户自行安装的 `ocrmypdf`（需 Python、Ghostscript、Tesseract 和语言包，插件不捆绑任何依赖）。
+OCR 仅在 PDF 没有文本层时触发，结果按附件缓存；OCR 失败时回退为跳过该附件。已索引的条目需重建语义索引后才会应用。
+
 ### 四、全文数据库（1 个）
 
 #### `fulltext_database`
