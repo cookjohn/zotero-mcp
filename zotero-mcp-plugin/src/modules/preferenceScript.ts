@@ -514,20 +514,6 @@ function bindEmbeddingSettings(doc: Document) {
 
   initValue(apiBaseInput, "extensions.zotero.zotero-mcp-plugin.embedding.apiBase", "https://api.openai.com/v1");
   initValue(apiKeyInput, "extensions.zotero.zotero-mcp-plugin.embedding.apiKey", "");
-  // Migrate retired NVIDIA model IDs in preferences before showing them
-  try {
-    const { EmbeddingService } = require("./semantic/embeddingService");
-    const savedModel = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.embedding.model", true);
-    if (savedModel) {
-      const migratedModel = EmbeddingService.migrateModelId(String(savedModel));
-      if (migratedModel !== savedModel) {
-        Zotero.Prefs.set("extensions.zotero.zotero-mcp-plugin.embedding.model", migratedModel, true);
-        ztoolkit.log(`[PreferenceScript] Migrated retired embedding model: ${savedModel} -> ${migratedModel}`);
-      }
-    }
-  } catch (e) {
-    ztoolkit.log(`[PreferenceScript] Failed to migrate embedding model pref: ${e}`, "warn");
-  }
   initValue(modelInput, "extensions.zotero.zotero-mcp-plugin.embedding.model", "text-embedding-3-small");
   initValue(dimensionsInput, "extensions.zotero.zotero-mcp-plugin.embedding.dimensions", "512");
 
@@ -610,9 +596,18 @@ function bindEmbeddingSettings(doc: Document) {
           Zotero.Prefs.set("extensions.zotero.zotero-mcp-plugin.embedding.apiBase", preset.apiBase, true);
         }
 
-        // Update model placeholder hint (don't change the value)
+        // Apply the preset hint, preserving user-defined model IDs
         if (modelInput) {
           modelInput.placeholder = preset.modelPlaceholder;
+          if (provider === "nvidia") {
+            const { EmbeddingService } = require("./semantic/embeddingService");
+            const model = EmbeddingService.nvidiaPresetModel(modelInput.value);
+            if (model !== modelInput.value) {
+              modelInput.value = model;
+              // Use the same dimension reset and reindex warning as manual edits.
+              modelInput.dispatchEvent(new doc.defaultView!.Event("change"));
+            }
+          }
         }
 
         // Update API key placeholder hint based on whether it's needed

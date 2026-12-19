@@ -248,7 +248,7 @@ Get subcollections. Params: `collectionKey` (required), `limit`, `offset`, `recu
 - Select provider **NVIDIA NIM** (`https://integrate.api.nvidia.com/v1`).
 - Recommended default model: `nvidia/nemotron-3.5-embed-1b` (native 2048 dimensions, same as the retired `nvidia/nemotron-3-embed-1b`). Alternative: `nvidia/nemotron-3.5-embed-8b` (native 4096 dimensions; rebuild the index after switching).
 - Asymmetric NVIDIA models (Nemotron embed / NV-EmbedQA families) automatically receive `input_type: "query"` for search queries and `input_type: "passage"` when indexing. Symmetric models (e.g. GTE/GTR) are sent without `input_type`.
-- Retired model preferences are migrated automatically: `nvidia/nemotron-3-embed-1b` -> `nvidia/nemotron-3.5-embed-1b`.
+- If you previously used `nvidia/nemotron-3-embed-1b`, set the model to `nvidia/nemotron-3.5-embed-1b`, test the connection and rebuild the index. The old and new models have equal dimensions but may produce incompatible vectors. Opening preferences leaves your saved model unchanged.
 - HTTP 410 Gone means the model has been retired; choose a supported model and rebuild the index.
 
 #### `semantic_search`

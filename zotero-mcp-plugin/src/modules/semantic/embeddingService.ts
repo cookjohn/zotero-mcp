@@ -152,11 +152,6 @@ export const NVIDIA_NIM_API_BASE = 'https://integrate.api.nvidia.com/v1';
 export const NVIDIA_DEFAULT_MODEL = 'nvidia/nemotron-3.5-embed-1b';
 export const NVIDIA_ALTERNATIVE_MODEL = 'nvidia/nemotron-3.5-embed-8b';
 
-// Retired model IDs mapped to their supported replacement
-export const RETIRED_MODEL_MIGRATIONS: Readonly<Record<string, string>> = {
-  'nvidia/nemotron-3-embed-1b': NVIDIA_DEFAULT_MODEL
-};
-
 /**
  * Configuration for embedding API
  */
@@ -271,7 +266,7 @@ export class EmbeddingService {
 
     // Check for NVIDIA NIM patterns (hosted endpoints such as integrate.api.nvidia.com)
     // Must run before the generic /v1 OpenAI check below
-    if (lowerUrl.includes('nvidia.com')) {
+    if (/^https?:\/\/integrate\.api\.nvidia\.com(?=[:/]|$)/.test(lowerUrl)) {
       ztoolkit.log(`[EmbeddingService] detectApiProvider: detected nvidia`);
       return 'nvidia';
     }
@@ -287,14 +282,14 @@ export class EmbeddingService {
     return 'openai';
   }
 
-  /**
-   * Migrate retired embedding model IDs to a supported replacement.
-   * Returns the input unchanged when no migration applies.
-   */
-  public static migrateModelId(model: string): string {
-    if (!model) return model;
-    const replacement = RETIRED_MODEL_MIGRATIONS[model.trim().toLowerCase()];
-    return replacement ?? model;
+  // Only an explicit selection in preferences should change the model.
+  // Equal vector dimensions do not guarantee compatible indexes.
+  public static nvidiaPresetModel(current: string): string {
+    const id = current.trim().toLowerCase();
+    if (!id || id === 'text-embedding-3-small' || id === 'nvidia/nemotron-3-embed-1b') {
+      return NVIDIA_DEFAULT_MODEL;
+    }
+    return current;
   }
 
   /**
@@ -459,23 +454,14 @@ export class EmbeddingService {
     try {
       const apiBase = Zotero.Prefs.get(PREF_API_BASE, true);
       const apiKey = Zotero.Prefs.get(PREF_API_KEY, true);
-      let model = Zotero.Prefs.get(PREF_MODEL, true);
+      const model = Zotero.Prefs.get(PREF_MODEL, true);
       const dimensions = Zotero.Prefs.get(PREF_DIMENSIONS, true);
       const detectedDims = Zotero.Prefs.get(PREF_DETECTED_DIMENSIONS, true);
       const timeoutSeconds = Zotero.Prefs.get(PREF_TIMEOUT_SECONDS, true);
 
       if (apiBase) this.config.apiBase = apiBase;
       if (apiKey) this.config.apiKey = apiKey;
-      if (model) {
-        const rawModel = String(model);
-        const migratedModel = EmbeddingService.migrateModelId(rawModel);
-        if (migratedModel !== rawModel) {
-          ztoolkit.log(`[EmbeddingService] Migrated retired embedding model: ${rawModel} -> ${migratedModel}`);
-          Zotero.Prefs.set(PREF_MODEL, migratedModel, true);
-          model = migratedModel;
-        }
-        this.config.model = String(model);
-      }
+      if (model) this.config.model = String(model);
       if (dimensions) this.config.dimensions = parseInt(dimensions, 10);
       if (detectedDims) this.detectedDimensions = parseInt(String(detectedDims), 10);
       if (timeoutSeconds) {

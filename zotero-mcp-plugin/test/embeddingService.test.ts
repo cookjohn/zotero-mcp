@@ -219,31 +219,22 @@ describe("EmbeddingService NVIDIA NIM support", function () {
     expect(calls[0].body).to.not.have.property("input_type");
   });
 
-  it("migrates the retired nemotron-3-embed-1b preference on load", async function () {
-    const { prefStore } = installStubs({
-      prefs: { [PREF_MODEL]: "nvidia/nemotron-3-embed-1b" },
-    });
+  it("does not silently mix models in an existing index on startup", async function () {
+    const oldModel = "nvidia/nemotron-3-embed-1b";
+    const { prefStore } = installStubs({ prefs: { [PREF_MODEL]: oldModel } });
     const service = createService();
-
     await service.initialize();
-
-    expect(prefStore[PREF_MODEL]).to.equal(NVIDIA_DEFAULT_MODEL);
-    expect(service.getConfig().model).to.equal(NVIDIA_DEFAULT_MODEL);
+    expect(prefStore[PREF_MODEL]).to.equal(oldModel);
+    expect(service.getConfig().model).to.equal(oldModel);
   });
 
-  it("keeps supported model IDs unchanged during migration", function () {
-    expect(
-      EmbeddingService.migrateModelId("nvidia/nemotron-3-embed-1b"),
-    ).to.equal(NVIDIA_DEFAULT_MODEL);
-    expect(EmbeddingService.migrateModelId(NVIDIA_DEFAULT_MODEL)).to.equal(
-      NVIDIA_DEFAULT_MODEL,
-    );
-    expect(EmbeddingService.migrateModelId(NVIDIA_ALTERNATIVE_MODEL)).to.equal(
-      NVIDIA_ALTERNATIVE_MODEL,
-    );
-    expect(EmbeddingService.migrateModelId("text-embedding-3-small")).to.equal(
-      "text-embedding-3-small",
-    );
+  it("applies the NVIDIA default only to blank, default or retired IDs on selection", function () {
+    for (const model of ["", "text-embedding-3-small", "nvidia/nemotron-3-embed-1b"]) {
+      expect(EmbeddingService.nvidiaPresetModel(model)).to.equal(NVIDIA_DEFAULT_MODEL);
+    }
+    for (const model of [NVIDIA_ALTERNATIVE_MODEL, "custom-embed", NVIDIA_DEFAULT_MODEL]) {
+      expect(EmbeddingService.nvidiaPresetModel(model)).to.equal(model);
+    }
   });
 
   it("classifies HTTP 410 as a non-retryable retired-model error", async function () {

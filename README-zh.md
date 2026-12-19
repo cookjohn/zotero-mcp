@@ -397,7 +397,7 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 - 服务商选择 **NVIDIA NIM**（`https://integrate.api.nvidia.com/v1`）。
 - 推荐默认模型：`nvidia/nemotron-3.5-embed-1b`（原生 2048 维，与已下线的 `nvidia/nemotron-3-embed-1b` 维度一致）。备选：`nvidia/nemotron-3.5-embed-8b`（原生 4096 维，切换后需重建索引）。
 - 非对称 NVIDIA 模型（Nemotron embed / NV-EmbedQA 系列）会自动按调用场景附带 `input_type`：搜索查询使用 `"query"`，索引文档使用 `"passage"`。对称模型（如 GTE/GTR）不发送该字段。
-- 已下线的模型偏好会自动迁移：`nvidia/nemotron-3-embed-1b` -> `nvidia/nemotron-3.5-embed-1b`。
+- 旧用户请将 `nvidia/nemotron-3-embed-1b` 改为 `nvidia/nemotron-3.5-embed-1b`，测试连接后重建索引。两个模型的维度相同，但向量未必兼容。打开设置时会保留已保存的模型。
 - 返回 HTTP 410 Gone 表示模型已下线，请更换为受支持的模型并重建索引。
 
 #### `semantic_search`
