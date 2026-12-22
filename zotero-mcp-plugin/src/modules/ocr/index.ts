@@ -76,6 +76,10 @@ export function createDefaultOcrService(
     deepseek: new DeepSeekOcrProvider({
       http: zoteroHttp,
       readFile: (path) => IOUtils.read(path),
+      async getPageCount(id) {
+        const pages = await Zotero.Fulltext?.getPages?.(id);
+        return pages?.totalPages ?? pages?.total;
+      },
       getConfig,
       log,
     }),

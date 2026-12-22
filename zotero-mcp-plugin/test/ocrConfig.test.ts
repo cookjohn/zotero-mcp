@@ -42,10 +42,10 @@ describe("loadOcrConfig", function () {
     ).to.equal(false);
   });
 
-  it("falls back to deepseek for an unknown provider and accepts ocrmypdf", function () {
+  it("disables OCR for an unknown provider and accepts ocrmypdf", function () {
     expect(
-      loadOcrConfig(prefs({ [OCR_PREFS.provider]: "acme" })).provider,
-    ).to.equal("deepseek");
+      loadOcrConfig(prefs({ [OCR_PREFS.provider]: "acme", [OCR_PREFS.enabled]: true })).enabled,
+    ).to.equal(false);
     expect(
       loadOcrConfig(prefs({ [OCR_PREFS.provider]: "ocrmypdf" })).provider,
     ).to.equal("ocrmypdf");

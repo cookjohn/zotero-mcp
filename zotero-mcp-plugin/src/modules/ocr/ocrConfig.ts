@@ -107,7 +107,9 @@ export function loadOcrConfig(
   );
 
   return {
-    enabled: read(OCR_PREFS.enabled) === true,
+    // A stale provider name must never switch local OCR to a cloud upload.
+    enabled: read(OCR_PREFS.enabled) === true &&
+      (providerRaw === undefined || isOcrProviderId(providerRaw)),
     provider,
     timeoutMs: timeoutSeconds * 1000,
     maxFileSizeBytes: maxFileSizeMB * 1024 * 1024,

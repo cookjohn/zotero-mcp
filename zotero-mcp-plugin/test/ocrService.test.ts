@@ -147,17 +147,28 @@ describe("OcrService", function () {
     expect(provider.calls).to.have.length(1);
   });
 
-  it("re-runs OCR when the file or provider settings change", async function () {
+  it("shares concurrent reads within one library and separates identical keys across libraries", async function () {
     const { service, provider } = setup();
+    const scan = { ...attachment, libraryID: 1 };
+    await Promise.all([service.recognize(scan, "/p.pdf"), service.recognize(scan, "/p.pdf")]);
+    expect(provider.calls).to.have.length(1);
+    await service.recognize({ ...scan, libraryID: 2 }, "/other.pdf");
+    expect(provider.calls).to.have.length(2);
+  });
+
+  it("re-runs OCR when the file or provider settings change", async function () {
+    const { service, provider, cache } = setup();
     await service.recognize(attachment, "/p.pdf");
     const { service: resized } = setup({
       provider,
+      cache,
       stat: { size: 2000, lastModified: 1700000000000 },
     });
     await resized.recognize(attachment, "/p.pdf");
     const { service: relanged } = setup({
       provider,
-      cfg: config({ ocrmypdf: { executable: "", languages: "chi_sim" } }),
+      cache,
+      cfg: config({ provider: "ocrmypdf", ocrmypdf: { executable: "", languages: "chi_sim" } }),
     });
     await relanged.recognize(attachment, "/p.pdf");
     expect(provider.calls).to.have.length(3);
@@ -171,8 +182,9 @@ describe("OcrService", function () {
       expect(failure).to.be.instanceOf(OcrError);
       expect(failure.message).to.match(/slow/);
     }
-    const { service: retry, provider } = setup({ provider: fakeProvider({}) });
-    const result = await retry.recognize(attachment, "/p.pdf");
+    const provider = fakeProvider({});
+    service["deps"].getProvider = () => provider.provider;
+    const result = await service.recognize(attachment, "/p.pdf");
     expect(result.fromCache).to.equal(undefined);
     expect(provider.calls).to.have.length(1);
   });

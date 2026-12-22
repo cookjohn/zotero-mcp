@@ -38,6 +38,7 @@ export function providerVariant(cfg: OcrConfig): string {
 
 export class OcrService implements OcrLike {
   private readonly deps: OcrServiceDeps;
+  private readonly pending = new Map<string, Promise<OcrResult>>();
 
   constructor(deps: OcrServiceDeps) {
     this.deps = deps;
@@ -83,9 +84,35 @@ export class OcrService implements OcrLike {
       fileModified: stat.lastModified,
       attachmentModified,
       provider: cfg.provider,
-      variant: providerVariant(cfg),
+      variant: `${attachment?.libraryID ?? ""}:${providerVariant(cfg)}`,
     });
 
+    // Indexing and get_content can reach the same scan concurrently. Share
+    // the cache lookup and provider call so a paid request is only sent once.
+    const pending = this.pending.get(key);
+    if (pending) return pending;
+    const task = this.recognizeOnce(key, cfg.provider, {
+      attachmentKey,
+      attachmentID: attachment?.id,
+      filePath,
+      fileSize: stat.size,
+      fileModified: stat.lastModified,
+      attachmentModified,
+    });
+    this.pending.set(key, task);
+    try {
+      return await task;
+    } finally {
+      this.pending.delete(key);
+    }
+  }
+
+  private async recognizeOnce(
+    key: string,
+    providerID: OcrProviderId,
+    request: OcrRequest,
+  ): Promise<OcrResult> {
+    const { attachmentKey, attachmentModified, fileSize, fileModified } = request;
     const cached = await this.deps.cache.get(key);
     if (cached && cached.text.trim()) {
       this.deps.log(
@@ -101,21 +128,13 @@ export class OcrService implements OcrLike {
       };
     }
 
-    const provider = this.deps.getProvider(cfg.provider);
+    const provider = this.deps.getProvider(providerID);
     if (!provider) {
       throw new OcrError(
         "not_configured",
-        `OCR provider "${cfg.provider}" is not available`,
+        `OCR provider "${providerID}" is not available`,
       );
     }
-
-    const request: OcrRequest = {
-      attachmentKey,
-      filePath,
-      fileSize: stat.size,
-      fileModified: stat.lastModified,
-      attachmentModified,
-    };
 
     const result = await provider.recognize(request);
     if (!result.text || !result.text.trim()) {
@@ -128,8 +147,8 @@ export class OcrService implements OcrLike {
         fromCache: undefined,
         version: OCR_CACHE_VERSION,
         attachmentKey,
-        fileSize: stat.size,
-        fileModified: stat.lastModified,
+        fileSize,
+        fileModified,
         attachmentModified,
         createdAt: (this.deps.now ?? Date.now)(),
       });

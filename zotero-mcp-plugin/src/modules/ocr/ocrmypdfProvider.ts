@@ -246,41 +246,42 @@ export class OcrMyPdfProvider implements OcrProvider {
       // Drain stderr concurrently so the child never blocks on a full pipe.
       const stderrPromise = readAll(proc.stderr);
       const timeoutMs = cfg.timeoutMs;
-      let timedOut = false;
       const timeoutPromise = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          timedOut = true;
-          try {
-            proc.kill();
-          } catch {
-            // ignore
-          }
           reject(
             new OcrError(
               "process_timeout",
               `OCRmyPDF timed out after ${Math.round(timeoutMs / 1000)}s`,
             ),
           );
+          try {
+            proc.kill();
+          } catch {
+            // The process may have exited while its children held stderr open.
+          }
         }, timeoutMs);
       });
 
       let exitCode: number;
+      let stderr: string;
       try {
-        const result = await Promise.race([proc.wait(), timeoutPromise]);
+        // A helper process can inherit the pipe. Waiting for EOF outside
+        // this race could hang past the timeout and delay sidecar cleanup.
+        const [result, output] = await Promise.race([
+          Promise.all([proc.wait(), stderrPromise]),
+          timeoutPromise,
+        ]);
         exitCode = result.exitCode;
+        stderr = output;
       } catch (error) {
-        if (timedOut || error instanceof OcrError) {
-          await stderrPromise.catch(() => "");
-          throw error;
-        }
-        const stderr = await stderrPromise.catch(() => "");
+        if (error instanceof OcrError) throw error;
         throw new OcrError(
           "process_error",
-          `OCRmyPDF failed to run: ${error instanceof Error ? error.message : String(error)}${stderr ? ` — ${stderr.trim().slice(-400)}` : ""}`,
+          `OCRmyPDF failed to run: ${error instanceof Error ? error.message : String(error)}`,
         );
+      } finally {
+        clearTimeout(timer);
       }
-
-      const stderr = await stderrPromise.catch(() => "");
 
       if (exitCode !== 0) {
         throw new OcrError(
@@ -320,7 +321,6 @@ export class OcrMyPdfProvider implements OcrProvider {
         );
       }
     } finally {
-      if (timer) clearTimeout(timer);
       try {
         await this.deps.removeFile(sidecarPath);
       } catch {

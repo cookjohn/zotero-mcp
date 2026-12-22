@@ -61,13 +61,16 @@ export interface DeepSeekHttpLike {
 export interface DeepSeekOcrDeps {
   http: DeepSeekHttpLike;
   readFile(path: string): Promise<Uint8Array>;
+  getPageCount?(id: number): Promise<number | undefined>;
   getConfig(): OcrConfig;
   log: OcrLog;
   /** Injectable for tests; defaults to a crypto-random boundary. */
   randomBoundary?: () => string;
 }
 
-const encoder = new TextEncoder();
+// https://api-docs.deepseek.com/guides/ocr/
+const MAX_BYTES = 100 * 1024 * 1024;
+const MAX_PAGES = 1000;
 
 function concatBytes(parts: Uint8Array[]): Uint8Array {
   const total = parts.reduce((sum, part) => sum + part.length, 0);
@@ -118,6 +121,7 @@ export function buildMultipartBody(
   },
   boundary: string,
 ): Uint8Array {
+  const encoder = new TextEncoder();
   const parts: Uint8Array[] = [];
   for (const [name, value] of Object.entries(fields)) {
     parts.push(
@@ -316,6 +320,18 @@ export class DeepSeekOcrProvider implements OcrProvider {
       );
     }
 
+    const maxBytes = Math.min(cfg.maxFileSizeBytes, MAX_BYTES);
+    if (request.fileSize > maxBytes) {
+      throw new OcrError("file_too_large", "PDF exceeds the DeepSeek OCR size limit");
+    }
+    if (request.attachmentID && this.deps.getPageCount) {
+      // Unindexed scans may have no page metadata. The API checks those.
+      const pages = await this.deps.getPageCount(request.attachmentID).catch(() => undefined);
+      if (pages && pages > MAX_PAGES) {
+        throw new OcrError("file_too_large", "PDF exceeds the DeepSeek OCR limit of 1000 pages");
+      }
+    }
+
     let fileBytes: Uint8Array;
     try {
       fileBytes = await this.deps.readFile(request.filePath);
@@ -326,12 +342,15 @@ export class DeepSeekOcrProvider implements OcrProvider {
       );
     }
 
+    if (fileBytes.byteLength > maxBytes) {
+      throw new OcrError("file_too_large", "PDF exceeds the DeepSeek OCR size limit");
+    }
     const boundary = (this.deps.randomBoundary ?? defaultRandomBoundary)();
     const body = buildMultipartBody(
       { purpose: cfg.deepseek.purpose },
       {
         fieldName: "file",
-        filename: baseName(request.filePath),
+        filename: baseName(request.filePath).replace(/["\r\n]/g, "_"),
         contentType: "application/pdf",
         data: fileBytes,
       },
@@ -345,7 +364,7 @@ export class DeepSeekOcrProvider implements OcrProvider {
     };
 
     this.deps.log(
-      `[OcrService] DeepSeek OCR request: file=${baseName(request.filePath)}, bytes=${fileBytes.length}, endpoint=${cfg.deepseek.endpoint}`,
+      `[OcrService] DeepSeek OCR request: bytes=${fileBytes.length}`,
     );
 
     let response: { status: number; response: unknown; responseText?: string };
@@ -362,7 +381,10 @@ export class DeepSeekOcrProvider implements OcrProvider {
         error instanceof Error
           ? error.message
           : String(error ?? "request failed");
-      throw mapDeepSeekOcrFailure(status, errorBody, fallback);
+      const failure = mapDeepSeekOcrFailure(status, errorBody, fallback);
+      // A proxy may echo request details. The message reaches logs and MCP.
+      failure.message = failure.message.split(cfg.deepseek.apiKey).join("[redacted]");
+      throw failure;
     }
 
     const parsed = parseDeepSeekOcrResult(response.response);

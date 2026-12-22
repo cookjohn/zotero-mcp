@@ -11,6 +11,7 @@ export type OcrProviderId = "deepseek" | "ocrmypdf";
 
 export interface OcrRequest {
   attachmentKey: string;
+  attachmentID?: number;
   filePath: string;
   /** Bytes; part of the cache key so a replaced file is re-OCR'd. */
   fileSize: number;

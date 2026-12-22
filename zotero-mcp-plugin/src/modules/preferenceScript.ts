@@ -652,7 +652,7 @@ function bindEmbeddingSettings(doc: Document) {
     input?.addEventListener("change", () => {
       const value = isNumber ? parseInt(input.value, 10) : input.value;
       Zotero.Prefs.set(prefKey, value, true);
-      ztoolkit.log(`[PreferenceScript] Saved embedding pref: ${prefKey} = ${value}`);
+      ztoolkit.log(`[PreferenceScript] Saved embedding pref: ${prefKey}`);
 
       // Update embedding service config
       updateEmbeddingServiceConfig();

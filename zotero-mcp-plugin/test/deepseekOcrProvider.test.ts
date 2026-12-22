@@ -55,6 +55,7 @@ function setup(
     cfg?: OcrConfig;
     respond?: () => Promise<{ status: number; response: unknown }>;
     file?: Uint8Array;
+    getPageCount?: (id: number) => Promise<number | undefined>;
   } = {},
 ) {
   const calls: Array<{ url: string; options: DeepSeekHttpRequestOptions }> = [];
@@ -82,6 +83,7 @@ function setup(
   const provider = new DeepSeekOcrProvider({
     http,
     readFile: async () => options.file ?? new Uint8Array([1, 2, 3, 4]),
+    getPageCount: options.getPageCount,
     getConfig: () => cfg,
     log,
     randomBoundary: () => "boundary123",
@@ -171,6 +173,32 @@ describe("DeepSeek OCR provider", function () {
       expect(failure.message).to.match(/no API key/);
     }
     expect(calls).to.have.length(0);
+  });
+
+  it("skips oversized scans before upload even with a higher local limit", async function () {
+    const { provider, calls, cfg } = setup({ getPageCount: async () => 1001 });
+    cfg.maxFileSizeBytes = 200 * 1024 * 1024;
+    const large = await reject(provider.recognize({ ...request, fileSize: 101 * 1024 * 1024 }));
+    const long = await reject(provider.recognize({ ...request, attachmentID: 42 }));
+    expect(large.code).to.equal("file_too_large");
+    expect(long.message).to.contain("1000 pages");
+    expect(calls).to.have.length(0);
+  });
+
+  it("does not require page metadata on an unindexed scan", async function () {
+    const { provider } = setup({ getPageCount: async () => { throw new Error("unindexed"); } });
+    const result = await provider.recognize({ ...request, attachmentID: 42 });
+    expect(result.pages).to.equal(2);
+  });
+
+  it("redacts credentials echoed in transport errors and keeps endpoints out of logs", async function () {
+    const { provider, logs } = setup({
+      cfg: config({ apiKey: "sk-secret", endpoint: "https://example.test/ocr?token=sk-secret" }),
+      respond: async () => { throw new Error("failed with Bearer sk-secret"); },
+    });
+    const failure = await reject(provider.recognize(request));
+    expect(failure.message).not.to.contain("sk-secret");
+    expect(JSON.stringify(logs)).not.to.contain("sk-secret");
   });
 
   it("treats an all-empty result as no_text", async function () {

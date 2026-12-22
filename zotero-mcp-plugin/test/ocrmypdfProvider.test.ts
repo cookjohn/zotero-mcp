@@ -325,6 +325,16 @@ describe("OCRmyPDF provider", function () {
     expect(removed).to.deep.equal([SIDECAR_PATH]);
   });
 
+  it("times out and cleans up even if a child holds stderr open after exit", async function () {
+    const { provider, removed } = setup({
+      cfg: config({}, 30),
+      stderrPipe: () => ({ read: () => new Promise(() => undefined), close() {} }),
+    });
+    const failure = await reject(provider.recognize(request));
+    expect(failure.code).to.equal("process_timeout");
+    expect(removed).to.deep.equal([SIDECAR_PATH]);
+  });
+
   it("removes the sidecar when the process cannot be started", async function () {
     const { provider, removed } = setup({
       startError: "spawn failed",
