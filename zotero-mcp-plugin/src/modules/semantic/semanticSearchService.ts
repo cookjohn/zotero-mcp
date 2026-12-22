@@ -11,7 +11,7 @@
 import { getEmbeddingService, EmbeddingService, EmbeddingAPIError, EmbeddingErrorType } from './embeddingService';
 import { getVectorStore, VectorStore, SearchResult } from './vectorStore';
 import { getTextChunker, TextChunker } from './textChunker';
-import { bestHitPerItem } from './similarResults';
+import { bestHitPerItem, searchTopItems } from './similarResults';
 import { limitPdfText, PDF_LIMIT_PREF } from './fullTextLimit';
 import { TextFormatter } from '../textFormatter';
 import { PDFProcessor } from '../pdfProcessor';
@@ -237,55 +237,28 @@ export class SemanticSearchService {
       // This significantly reduces search space (up to 50% reduction)
       const searchLanguage = language === 'all' ? queryEmbedding.language : language;
       ztoolkit.log(`[SemanticSearch] Step 2: Vector search (topK=${topK * 3}, minScore=${minScore}, lang=${searchLanguage})...`);
-      const vectorResults = await this.vectorStore.search(queryEmbedding.embedding, {
-        topK: topK * 3,  // Get more for deduplication
-        language: searchLanguage,
-        itemKeys,
-        minScore
-      });
-      ztoolkit.log(`[SemanticSearch] Vector search returned ${vectorResults.length} results`);
+      const itemGroups = await searchTopItems(
+        (limit) =>
+          this.vectorStore.search(queryEmbedding.embedding, {
+            topK: limit,
+            language: searchLanguage,
+            itemKeys,
+            minScore
+          }),
+        topK
+      );
+      ztoolkit.log(`[SemanticSearch] Step 3: Aggregated into ${itemGroups.length} unique items`);
 
-      // 3. Aggregate by item
-      const itemResultsMap = new Map<string, {
-        itemKey: string;
-        chunks: Array<{ chunkId: number; text: string; score: number }>;
-        maxScore: number;
-      }>();
-
-      for (const result of vectorResults) {
-        const existing = itemResultsMap.get(result.itemKey);
-        if (existing) {
-          existing.chunks.push({
-            chunkId: result.chunkId,
-            text: result.chunkText,
-            score: result.score
-          });
-          existing.maxScore = Math.max(existing.maxScore, result.score);
-        } else {
-          itemResultsMap.set(result.itemKey, {
-            itemKey: result.itemKey,
-            chunks: [{
-              chunkId: result.chunkId,
-              text: result.chunkText,
-              score: result.score
-            }],
-            maxScore: result.score
-          });
-        }
-      }
-
-      // 4. Pure semantic search (no hybrid)
-      ztoolkit.log(`[SemanticSearch] Step 3: Aggregated into ${itemResultsMap.size} unique items`);
-
-      const finalResults: SemanticSearchResult[] = Array.from(itemResultsMap.values())
-        .sort((a, b) => b.maxScore - a.maxScore)
-        .slice(0, topK)
-        .map(r => ({
-          itemKey: r.itemKey,
-          title: '',
-          score: r.maxScore,
-          matchedChunks: r.chunks.sort((a, b) => b.score - a.score).slice(0, 3)
-        }));
+      const finalResults: SemanticSearchResult[] = itemGroups.map(g => ({
+        itemKey: g.itemKey,
+        title: '',
+        score: g.maxScore,
+        matchedChunks: g.hits.slice(0, 3).map(h => ({
+          chunkId: h.chunkId,
+          text: h.chunkText,
+          score: h.score
+        }))
+      }));
 
       // 5. Fill in item metadata
       await this.fillItemMetadata(finalResults);
