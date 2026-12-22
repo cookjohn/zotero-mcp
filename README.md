@@ -271,6 +271,11 @@ Find items semantically similar to a given item.
 #### `semantic_status`
 Get semantic search service status and index statistics. No parameters required.
 
+**OCR for scanned PDFs (optional, off by default).** PDFs without a text layer (image-only scans) are skipped with a warning during indexing and content reading. Enable *OCR for Scanned PDFs* in the semantic search settings to recognize them first:
+- *DeepSeek OCR* (cloud) — needs a DeepSeek API key; the scanned PDF is uploaded to DeepSeek and billed per recognized page.
+- *OCRmyPDF* (local) — runs a user-installed `ocrmypdf` (requires Python, Ghostscript, Tesseract and language packs; nothing is bundled).
+OCR runs only when no text layer exists, results are cached per attachment, and any OCR failure falls back to skipping the attachment. Rebuild the semantic index to apply it to items that were already indexed.
+
 ### 4. Full-text Database (1 tool)
 
 #### `fulltext_database`

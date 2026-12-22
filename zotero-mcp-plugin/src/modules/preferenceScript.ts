@@ -305,6 +305,9 @@ function bindPrefEvents() {
   // ============ Embedding API Settings ============
   bindEmbeddingSettings(doc);
 
+  // ============ Optional OCR for scanned PDFs (#136) ============
+  bindOcrSettings(doc);
+
   // ============ API Usage Stats ============
   bindApiUsageStats(doc);
 
@@ -337,6 +340,7 @@ function bindCollapsiblePanels(doc: Document) {
   const panels = [
     { toggle: '#custom-settings-toggle', panel: '#custom-settings-panel' },
     { toggle: '#rate-limit-toggle', panel: '#rate-limit-panel' },
+    { toggle: '#ocr-toggle', panel: '#ocr-panel' },
     { toggle: '#detail-stats-toggle', panel: '#detail-stats-panel' },
   ];
 
@@ -1042,6 +1046,129 @@ function updateEmbeddingServiceConfig() {
   } catch (error) {
     ztoolkit.log(`[PreferenceScript] Failed to update embedding service: ${error}`, "warn");
   }
+}
+// ============ OCR for scanned PDFs (#136, default off) ============
+const PREF_OCR = {
+  enabled: 'extensions.zotero.zotero-mcp-plugin.ocr.enabled',
+  provider: 'extensions.zotero.zotero-mcp-plugin.ocr.provider',
+  timeoutSeconds: 'extensions.zotero.zotero-mcp-plugin.ocr.timeoutSeconds',
+  maxFileSizeMB: 'extensions.zotero.zotero-mcp-plugin.ocr.maxFileSizeMB',
+  deepseekApiKey: 'extensions.zotero.zotero-mcp-plugin.ocr.deepseek.apiKey',
+  deepseekEndpoint: 'extensions.zotero.zotero-mcp-plugin.ocr.deepseek.endpoint',
+  ocrmypdfExecutable: 'extensions.zotero.zotero-mcp-plugin.ocr.ocrmypdf.executable',
+  ocrmypdfLanguages: 'extensions.zotero.zotero-mcp-plugin.ocr.ocrmypdf.languages',
+};
+
+const OCR_UI_DEFAULTS = {
+  provider: 'deepseek',
+  timeoutSeconds: '300',
+  maxFileSizeMB: '100',
+  deepseekEndpoint: 'https://api.deepseek.com/v1/tools/ocr',
+  ocrmypdfLanguages: 'eng',
+};
+
+/**
+ * Bind the OCR panel. OCR is opt-in: the toggle only reflects/stores the
+ * preference; the extraction pipeline reads it when a PDF has no text layer.
+ */
+function bindOcrSettings(doc: Document) {
+  const id = (suffix: string) => `#zotero-prefpane-${config.addonRef}-ocr-${suffix}`;
+  const q = (selector: string) => doc?.querySelector(selector) as HTMLElement | null;
+
+  const enabledInput = q(id('enabled')) as HTMLInputElement | null;
+  if (!enabledInput) return;
+
+  const container = q('#ocr-settings-container');
+  const providerSelect = q(id('provider')) as HTMLSelectElement | null;
+  const deepseekSettings = q('#ocr-deepseek-settings');
+  const ocrmypdfSettings = q('#ocr-ocrmypdf-settings');
+  const summary = q('#ocr-summary');
+  const message = q('#ocr-message');
+  const clearButton = q('#clear-ocr-cache-button') as HTMLButtonElement | null;
+
+  const apiKeyInput = q(id('deepseek-api-key')) as HTMLInputElement | null;
+  const endpointInput = q(id('deepseek-endpoint')) as HTMLInputElement | null;
+  const executableInput = q(id('ocrmypdf-executable')) as HTMLInputElement | null;
+  const languagesInput = q(id('ocrmypdf-languages')) as HTMLInputElement | null;
+  const timeoutInput = q(id('timeout')) as HTMLInputElement | null;
+  const maxSizeInput = q(id('max-file-size')) as HTMLInputElement | null;
+
+  const prefText = (key: string, fallback: string) => {
+    const value = Zotero.Prefs.get(key, true);
+    return value === undefined || value === null || value === '' ? fallback : String(value);
+  };
+
+  const updateOcrUI = () => {
+    const enabled = enabledInput!.checked;
+    const provider = providerSelect?.value || OCR_UI_DEFAULTS.provider;
+    if (container) container.style.display = enabled ? '' : 'none';
+    if (deepseekSettings) deepseekSettings.style.display = provider === 'deepseek' ? '' : 'none';
+    if (ocrmypdfSettings) ocrmypdfSettings.style.display = provider === 'ocrmypdf' ? '' : 'none';
+    if (summary) {
+      summary.textContent = !enabled
+        ? (getString("pref-ocr-summary-off" as any) || "Off")
+        : provider === 'deepseek' ? 'DeepSeek OCR' : 'OCRmyPDF';
+    }
+  };
+
+  // Initialize from preferences (fail-closed: only an explicit true enables OCR)
+  enabledInput.checked = Zotero.Prefs.get(PREF_OCR.enabled, true) === true;
+  if (providerSelect) providerSelect.value = prefText(PREF_OCR.provider, OCR_UI_DEFAULTS.provider);
+  if (apiKeyInput) apiKeyInput.value = prefText(PREF_OCR.deepseekApiKey, '');
+  if (endpointInput) endpointInput.value = prefText(PREF_OCR.deepseekEndpoint, OCR_UI_DEFAULTS.deepseekEndpoint);
+  if (executableInput) executableInput.value = prefText(PREF_OCR.ocrmypdfExecutable, '');
+  if (languagesInput) languagesInput.value = prefText(PREF_OCR.ocrmypdfLanguages, OCR_UI_DEFAULTS.ocrmypdfLanguages);
+  if (timeoutInput) timeoutInput.value = prefText(PREF_OCR.timeoutSeconds, OCR_UI_DEFAULTS.timeoutSeconds);
+  if (maxSizeInput) maxSizeInput.value = prefText(PREF_OCR.maxFileSizeMB, OCR_UI_DEFAULTS.maxFileSizeMB);
+  updateOcrUI();
+
+  enabledInput.addEventListener('change', () => {
+    const checked = enabledInput.checked;
+    Zotero.Prefs.set(PREF_OCR.enabled, checked, true);
+    updateOcrUI();
+    ztoolkit.log(`[PreferenceScript] OCR fallback ${checked ? 'enabled' : 'disabled'}`);
+  });
+
+  providerSelect?.addEventListener('change', () => {
+    Zotero.Prefs.set(PREF_OCR.provider, providerSelect.value, true);
+    updateOcrUI();
+  });
+
+  const bindSave = (input: HTMLInputElement | null, prefKey: string, isNumber = false) => {
+    input?.addEventListener('change', () => {
+      if (isNumber) {
+        const value = parseInt(input.value, 10);
+        if (!Number.isFinite(value)) return;
+        Zotero.Prefs.set(prefKey, value, true);
+      } else {
+        Zotero.Prefs.set(prefKey, input.value.trim(), true);
+      }
+      ztoolkit.log(`[PreferenceScript] Saved OCR pref: ${prefKey}`);
+    });
+  };
+
+  // The API key is stored like the embedding key, but never logged.
+  bindSave(apiKeyInput, PREF_OCR.deepseekApiKey);
+  bindSave(endpointInput, PREF_OCR.deepseekEndpoint);
+  bindSave(executableInput, PREF_OCR.ocrmypdfExecutable);
+  bindSave(languagesInput, PREF_OCR.ocrmypdfLanguages);
+  bindSave(timeoutInput, PREF_OCR.timeoutSeconds, true);
+  bindSave(maxSizeInput, PREF_OCR.maxFileSizeMB, true);
+
+  clearButton?.addEventListener('click', async () => {
+    if (message) message.textContent = '';
+    try {
+      const { getOcrService } = require("./ocr");
+      await getOcrService().clearCache();
+      if (message) message.textContent = getString("pref-ocr-clear-cache-done" as any) || "OCR cache cleared";
+      ztoolkit.log('[PreferenceScript] OCR cache cleared');
+    } catch (error) {
+      if (message) {
+        message.textContent = getString("pref-ocr-clear-cache-failed" as any) || "Could not clear the OCR cache";
+      }
+      ztoolkit.log(`[PreferenceScript] Clearing OCR cache failed: ${error}`, 'error');
+    }
+  });
 }
 
 /**
