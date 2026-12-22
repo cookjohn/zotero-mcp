@@ -23,6 +23,14 @@ const entry = source.addons[config.addonID].updates.find(
   (update) => update.version === version,
 );
 assert.ok(entry, "No update entry for this plugin version");
+const target = readJSON("addon/manifest.json").applications.zotero;
+for (const bound of ["strict_min_version", "strict_max_version"]) {
+  assert.equal(
+    entry.applications.zotero[bound],
+    target[bound],
+    `Build manifest disagrees with addon/manifest.json on ${bound}`,
+  );
+}
 assert.equal(
   entry.update_hash,
   "sha512:" + createHash("sha512").update(xpi).digest("hex"),

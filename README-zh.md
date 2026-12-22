@@ -3,7 +3,7 @@
 Zotero MCP 是一个开源项目，旨在通过模型上下文协议（Model Context Protocol, MCP）将强大的 AI 功能与领先的文献管理工具 Zotero 无缝集成，为 AI 助手（如 Claude）提供与您本地 Zotero 文献库交互的能力。
 _This README is also available in: [:gb: English](./README.md) | :cn: 简体中文._
 [![GitHub](https://img.shields.io/badge/GitHub-zotero--mcp-blue?logo=github)](https://github.com/cookjohn/zotero-mcp)
-[![zotero target version](https://img.shields.io/badge/Zotero-7-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org)
+[![Zotero 目标版本 7–11](https://img.shields.io/badge/Zotero-7--11-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org)
 [![Node.js](https://img.shields.io/badge/Node.js-22-green)](https://nodejs.org)
 [![Plugin CI](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4-blue)](https://www.typescriptlang.org)
@@ -194,7 +194,7 @@ AI 客户端 ↔ Streamable HTTP ↔ Zotero 插件（集成 MCP 服务器）
 
 ### 前置要求
 
-- **Zotero** 7.0 或更高版本
+- **Zotero** 7–11（当前分支的构建目标）
 - **Node.js** 22.13 或更高版本（开发和单元测试使用）
 - **npm** 或 **yarn** 包管理器（仅用于开发）
 - **Git**（仅用于开发）

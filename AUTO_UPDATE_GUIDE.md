@@ -20,19 +20,19 @@ The plugin's `manifest.json` contains:
 
 ### Update Manifest (`update.json`)
 
-The update manifest follows Zotero's update format:
+Both release scripts use the compatibility range in `zotero-mcp-plugin/addon/manifest.json`. The example below shows the current target range. Replace `X.Y.Z` with the plugin version being released.
 ```json
 {
   "addons": {
     "zotero-mcp-plugin@autoagent.my": {
       "updates": [
         {
-          "version": "1.2.0",
-          "update_link": "https://github.com/cookjohn/zotero-mcp/releases/download/v1.2.0/zotero-mcp-plugin-1.2.0.xpi",
+          "version": "X.Y.Z",
+          "update_link": "https://github.com/cookjohn/zotero-mcp/releases/download/vX.Y.Z/zotero-mcp-plugin-X.Y.Z.xpi",
           "applications": {
             "zotero": {
               "strict_min_version": "6.999",
-              "strict_max_version": "8.*"
+              "strict_max_version": "11.*"
             }
           }
         }
