@@ -9,6 +9,9 @@ declare const ztoolkit: ZToolkit;
  */
 export class PDFProcessor {
   private Zotero: any;
+  // Explicit field instead of a constructor parameter property so the module
+  // also parses under Node's strip-only TypeScript mode (unit tests).
+  private readonly ztoolkit: any;
   private _worker: Worker | null = null;
   private _lastPromiseID = 0;
   private _waitingPromises: {
@@ -27,7 +30,8 @@ export class PDFProcessor {
    */
   fontDataFetchFailures = 0;
 
-  constructor(private readonly ztoolkit: any) {
+  constructor(ztoolkit: any) {
+    this.ztoolkit = ztoolkit;
     this.Zotero = ztoolkit.getGlobal("Zotero");
     // Zotero 10 replaced the pdf-worker with the unified document-worker:
     // new worker URL, 'pdf.'-prefixed actions, unified FetchData asset callback

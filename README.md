@@ -7,7 +7,7 @@ _This README is also available in: [:cn: 简体中文](./README-zh.md) | :gb: En
 [![Node.js](https://img.shields.io/badge/Node.js-22-green)](https://nodejs.org)
 [![Plugin CI](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4-blue)](https://www.typescriptlang.org)
-[![Version](https://img.shields.io/badge/Version-1.8.0-brightgreen)]()
+[![Version](https://img.shields.io/badge/Version-1.9.0-brightgreen)]()
 [![EN doc](https://img.shields.io/badge/Document-English-blue.svg)](README.md)
 [![中文文档](https://img.shields.io/badge/文档-中文-blue.svg)](README-zh.md)
 
@@ -270,6 +270,13 @@ Find items semantically similar to a given item.
 
 #### `semantic_status`
 Get semantic search service status and index statistics. No parameters required.
+
+**OCR for scanned PDFs is experimental and off by default.** Enable *OCR for Scanned PDFs* in the semantic search settings to recognize image-only PDFs when indexing or reading content. PDFs with extractable text skip OCR.
+
+- **DeepSeek OCR** uploads the PDF to the cloud and requires a DeepSeek API key. DeepSeek bills per recognized page and [limits each file to 100 MiB and 1,000 pages](https://api-docs.deepseek.com/guides/ocr/).
+- **OCRmyPDF** runs locally. Install OCRmyPDF, Tesseract, Ghostscript and the language packs you need. Leave the executable path blank to use `ocrmypdf` from PATH.
+
+The plugin caches recognized text per attachment. Use *Clear OCR Cache* in settings to remove it. If OCR fails, the plugin skips the scan with a warning and continues indexing the item. Rebuild the semantic index to include previously indexed scans.
 
 ### 4. Full-text Database (1 tool)
 

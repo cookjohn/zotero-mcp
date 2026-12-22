@@ -5,6 +5,8 @@
  * Stores embeddings as BLOBs and performs similarity search in memory.
  */
 
+import { offerChunk } from './similarResults';
+
 declare let Zotero: any;
 declare let ztoolkit: ZToolkit;
 declare let PathUtils: any;
@@ -528,6 +530,7 @@ export class VectorStore {
     queryVector: Float32Array,
     options: {
       topK?: number;
+      maxChunksPerItem?: number;
       language?: 'zh' | 'en' | 'all';
       itemKeys?: string[];
       minScore?: number;
@@ -610,8 +613,7 @@ export class VectorStore {
     ztoolkit.log(`[VectorStore] search() query: float32[0:5]=[${Array.from(querySample).map(v => v.toFixed(4))}], int8[0:5]=[${Array.from(queryInt8Sample)}], norm=${queryNorm.toFixed(4)}, scale=${queryMaxAbs > 0 ? (127 / queryMaxAbs).toFixed(4) : 'N/A'}`);
 
 
-    // Min-heap to track top K results efficiently
-    const minHeap: SearchResult[] = [];
+    const topResults: SearchResult[] = [];
 
     // Track debug info for first few vectors
     let debugSampleCount = 0;
@@ -743,17 +745,7 @@ export class VectorStore {
               language: row.language
             };
 
-            // Maintain top K using simple array (efficient for small K)
-            if (minHeap.length < topK) {
-              minHeap.push(result);
-              if (minHeap.length === topK) {
-                minHeap.sort((a, b) => a.score - b.score);
-              }
-            } else if (score > minHeap[0].score) {
-              minHeap[0] = result;
-              // Re-sort to maintain min-heap property
-              minHeap.sort((a, b) => a.score - b.score);
-            }
+            offerChunk(topResults, result, topK, options.maxChunksPerItem);
           }
         } catch (e) {
           // Skip invalid vectors
@@ -765,9 +757,6 @@ export class VectorStore {
 
       ztoolkit.log(`[VectorStore] search() batch ${batchCount}: ${rows.length} vectors, IO=${ioTime}ms, compute=${computeTime}ms, progress=${offset}/${totalCount}`);
     }
-
-    // Final sort (descending by score)
-    const topResults = minHeap.sort((a, b) => b.score - a.score);
 
     const searchTime = Date.now() - startTime;
     const topScores = topResults.slice(0, 5).map(r => r.score.toFixed(3)).join(', ');

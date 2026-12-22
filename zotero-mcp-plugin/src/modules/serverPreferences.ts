@@ -144,28 +144,6 @@ class ServerPreferences {
       
       ztoolkit.log(`[ServerPreferences] [MONITOR-${monitorCount}] enabled: ${currentEnabled}, port: ${currentPort}`);
       
-      if (currentEnabled === false) {
-        ztoolkit.log(`[ServerPreferences] [MONITOR-${monitorCount}] WARNING: Server disabled! Investigating...`);
-        
-        // Try to detect what changed it
-        try {
-          const allPrefs: string[] = [];
-          const prefService = typeof Services !== 'undefined' && Services.prefs;
-          if (prefService) {
-            const prefKeys = prefService.getChildList(PREFS_PREFIX);
-            prefKeys.forEach(key => {
-              const value = prefService.getPrefType(key) === prefService.PREF_BOOL ? 
-                            prefService.getBoolPref(key) : 
-                            prefService.getCharPref(key, 'unknown');
-              allPrefs.push(`${key}: ${value}`);
-            });
-            ztoolkit.log(`[ServerPreferences] [MONITOR-${monitorCount}] All plugin prefs: ${allPrefs.join(', ')}`);
-          }
-        } catch (error) {
-          ztoolkit.log(`[ServerPreferences] [MONITOR-${monitorCount}] Error reading all prefs: ${error}`, 'error');
-        }
-      }
-      
       if (monitorCount >= maxMonitors) {
         if (this.monitorInterval) {
           clearInterval(this.monitorInterval);

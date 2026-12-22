@@ -7,7 +7,7 @@ _This README is also available in: [:gb: English](./README.md) | :cn: 简体中�
 [![Node.js](https://img.shields.io/badge/Node.js-22-green)](https://nodejs.org)
 [![Plugin CI](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4-blue)](https://www.typescriptlang.org)
-[![Version](https://img.shields.io/badge/Version-1.8.0-brightgreen)]()
+[![Version](https://img.shields.io/badge/Version-1.9.0-brightgreen)]()
 [![EN doc](https://img.shields.io/badge/Document-English-blue.svg)](README.md)
 [![中文文档](https://img.shields.io/badge/文档-中文-blue.svg)](README-zh.md)
 
@@ -424,6 +424,13 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 
 #### `semantic_status`
 查看语义搜索服务的状态、索引统计和覆盖率。无需参数。
+
+**扫描版 PDF 的 OCR 是实验功能，默认关闭。** 在语义搜索设置中启用「扫描版 PDF 的 OCR」后，插件会在索引或读取内容时识别纯图片扫描件。能提取文字的 PDF 会跳过 OCR。
+
+- **DeepSeek OCR** 会把 PDF 上传至云端，需要 DeepSeek API 密钥，按识别页数计费。[单个文件上限为 100 MiB 和 1,000 页](https://api-docs.deepseek.com/guides/ocr/)。
+- **OCRmyPDF** 在本地运行。请自行安装 OCRmyPDF、Tesseract、Ghostscript 和所需语言包。可执行文件路径留空时，插件会从 PATH 查找 `ocrmypdf`。
+
+识别结果按附件缓存，可在设置中点击「清除 OCR 缓存」。识别失败时，插件会跳过该附件并记录警告，继续索引条目的其他内容。要让已索引的扫描件参与搜索，请重建语义索引。
 
 ### 四、全文数据库（1 个）
 
