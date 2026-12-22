@@ -9,6 +9,7 @@ import { registerSemanticIndexColumn, unregisterSemanticIndexColumn, refreshSema
 import {
   registerSemanticSearchPrefObserver,
   registerSemanticSearchToolbar,
+  unregisterSemanticSearchToolbar,
   registerFindSimilarMenu,
   unregisterSemanticSearchUI,
   unregisterSemanticSearchPrefObserver,
@@ -1393,6 +1394,8 @@ export default {
   onShutdown,
   onMainWindowLoad,
   onMainWindowUnload,
+  onLibraryViewLoad: registerSemanticSearchToolbar,
+  onLibraryViewUnload: unregisterSemanticSearchToolbar,
   onNotify,
   onPrefsEvent,
 };

@@ -12,6 +12,10 @@ const updateJsonPath = path.join(rootDir, "update.json");
 const updateBetaJsonPath = path.join(rootDir, "update-beta.json");
 
 const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf-8"));
+const manifest = JSON.parse(
+  fs.readFileSync(path.join(rootDir, "addon", "manifest.json"), "utf-8"),
+);
+const { strict_min_version, strict_max_version } = manifest.applications.zotero;
 const {
   version,
   config: { addonID },
@@ -32,8 +36,8 @@ function generateUpdateJson(isBeta = false) {
             update_link: updateLink,
             applications: {
               zotero: {
-                strict_min_version: "6.999",
-                strict_max_version: "9.*",
+                strict_min_version,
+                strict_max_version,
               },
             },
           },

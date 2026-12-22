@@ -16,6 +16,11 @@ import { VirtualizedTableHelper } from "zotero-plugin-toolkit";
 import { config } from "../../package.json";
 import { getString } from "../utils/locale";
 import {
+  itemToolbars,
+  toolbarControlIds,
+  type LibraryView,
+} from "./semantic/libraryToolbars";
+import {
   getSemanticSearchService,
   type SemanticSearchResult,
 } from "./semantic";
@@ -40,10 +45,6 @@ declare let Services: any;
 const DIALOG_URL = `chrome://${config.addonRef}/content/searchDialog.xhtml`;
 const DIALOG_NAME = "zotero-mcp-semantic-search-dialog";
 
-/** 工具栏按钮 ID */
-const TOOLBAR_BUTTON_ID = "zotero-mcp-semantic-search-button";
-const TOOLBAR_SEPARATOR_ID = "zotero-mcp-semantic-search-separator";
-
 /** 右键菜单 ID */
 const CONTEXT_MENU_FIND_SIMILAR_ID = "zotero-mcp-find-similar";
 const CONTEXT_MENU_SEPARATOR_ID = "zotero-mcp-find-similar-separator";
@@ -56,9 +57,7 @@ const PREF_SEMANTIC_ENABLED =
 const DIALOG_INIT_TIMEOUT_MS = 8000;
 
 /** 需要在卸载时清理的 DOM 元素 ID */
-export const SEMANTIC_DIALOG_ELEMENT_IDS = [
-  TOOLBAR_BUTTON_ID,
-  TOOLBAR_SEPARATOR_ID,
+const CONTEXT_MENU_ELEMENT_IDS = [
   CONTEXT_MENU_FIND_SIMILAR_ID,
   CONTEXT_MENU_SEPARATOR_ID,
 ];
@@ -402,78 +401,77 @@ function applySemanticSearchPrefToWindows(): void {
 
 // ============ UI 注册函数 ============
 
-/**
- * 在 Zotero 主工具栏注册语义搜索按钮。
- *
- * 参考 ZotSeek 实现：使用 #zotero-items-toolbar 容器，插入到搜索框之前。
- *
- * 任何 DOM 改动都包在 try/catch 中：主窗口加载失败会中断插件启动，
- * 而 Zotero 已把条目工具栏移入 `library-view`，搜索框不再是工具栏的直接子节点。
- */
+// Window startup and preference changes cover all loaded tabs. A Zotero 11
+// library-view hook must only touch the tab being added or removed.
 export function registerSemanticSearchToolbar(
   win: _ZoteroTypes.MainWindow,
+  view?: LibraryView,
 ): void {
   try {
-    const doc = win.document;
-
-    const semanticEnabled = isSemanticSearchEnabled();
-    if (!semanticEnabled) {
-      doc.getElementById(TOOLBAR_BUTTON_ID)?.remove();
-      doc.getElementById(TOOLBAR_SEPARATOR_ID)?.remove();
-      return;
+    const enabled = isSemanticSearchEnabled();
+    for (const toolbar of itemToolbars(win.document, view)) {
+      removeToolbarControls(toolbar);
+      if (enabled) addToolbarControls(win, toolbar);
     }
-
-    // 先清理已有
-    doc.getElementById(TOOLBAR_BUTTON_ID)?.remove();
-    doc.getElementById(TOOLBAR_SEPARATOR_ID)?.remove();
-
-    // 查找条目工具栏（Zotero 的正确 ID）
-    const toolbar = doc.getElementById("zotero-items-toolbar");
-    if (!toolbar) {
-      ztoolkit.log(
-        "[SemanticDialog] zotero-items-toolbar not found, skipping button registration",
-      );
-      return;
-    }
-
-    // 创建分隔线
-    const separator = doc.createXULElement("toolbarseparator");
-    separator.id = TOOLBAR_SEPARATOR_ID;
-
-    // 创建按钮
-    const button = doc.createXULElement("toolbarbutton");
-    button.id = TOOLBAR_BUTTON_ID;
-    button.setAttribute("label", getString("semantic-search-title"));
-    button.setAttribute("tooltiptext", getString("semantic-search-tooltip"));
-    button.setAttribute("class", "zotero-tb-button");
-
-    // 使用 ZotSeek 风格的大脑+放大镜图标
-    (button as any).style.listStyleImage =
-      `url("chrome://${config.addonRef}/content/icons/icon-toolbar.svg")`;
-
-    button.addEventListener("command", () => {
-      getSemanticSearchDialog().open();
-    });
-
-    // 插入到搜索框之前。搜索框在部分 Zotero 版本中是 `library-view` 的
-    // 直接子节点而非工具栏的直接子节点，`toolbar.insertBefore` 会因此抛错，
-    // 这里改用搜索框自身的父节点。
-    const searchBox = toolbar.querySelector("#zotero-tb-search");
-    const parent = searchBox?.parentNode;
-    if (searchBox && parent) {
-      parent.insertBefore(separator, searchBox);
-      parent.insertBefore(button, separator);
-    } else {
-      toolbar.appendChild(button);
-      toolbar.appendChild(separator);
-    }
-
-    ztoolkit.log("[SemanticDialog] Toolbar button registered");
   } catch (error) {
     ztoolkit.log(
       `[SemanticDialog] Toolbar registration failed: ${error instanceof Error ? error.message : String(error)}`,
       "error",
     );
+  }
+}
+
+export function unregisterSemanticSearchToolbar(
+  win: _ZoteroTypes.MainWindow,
+  view: LibraryView,
+): void {
+  for (const toolbar of itemToolbars(win.document, view)) {
+    removeToolbarControls(toolbar);
+  }
+}
+
+function removeToolbarControls(toolbar: Element): void {
+  for (const control of toolbar.querySelectorAll("[data-zotero-mcp-search]")) {
+    control.remove();
+  }
+}
+
+function addToolbarControls(win: _ZoteroTypes.MainWindow, toolbar: Element): void {
+  const doc = win.document;
+  const ids = toolbarControlIds(toolbar.id);
+
+  // 创建分隔线
+  const separator = doc.createXULElement("toolbarseparator");
+  separator.id = ids.separator;
+  separator.setAttribute("data-zotero-mcp-search", "");
+
+  // 创建按钮
+  const button = doc.createXULElement("toolbarbutton");
+  button.id = ids.button;
+  button.setAttribute("data-zotero-mcp-search", "");
+  button.setAttribute("label", getString("semantic-search-title"));
+  button.setAttribute("tooltiptext", getString("semantic-search-tooltip"));
+  button.setAttribute("class", "zotero-tb-button");
+
+  // 使用 ZotSeek 风格的大脑+放大镜图标
+  (button as any).style.listStyleImage =
+    `url("chrome://${config.addonRef}/content/icons/icon-toolbar.svg")`;
+
+  button.addEventListener("command", () => {
+    getSemanticSearchDialog().open();
+  });
+
+  // 插入到搜索框之前。搜索框在部分 Zotero 版本中是 `library-view` 的
+  // 直接子节点而非工具栏的直接子节点，`toolbar.insertBefore` 会因此抛错，
+  // 这里改用搜索框自身的父节点。
+  const searchBox = toolbar.querySelector("#zotero-tb-search, .zotero-tb-search");
+  const parent = searchBox?.parentNode;
+  if (searchBox && parent) {
+    parent.insertBefore(separator, searchBox);
+    parent.insertBefore(button, separator);
+  } else {
+    toolbar.appendChild(button);
+    toolbar.appendChild(separator);
   }
 }
 
@@ -566,7 +564,8 @@ export function unregisterSemanticSearchUI(win: Window): void {
     }
 
     // 移除 UI 元素
-    for (const id of SEMANTIC_DIALOG_ELEMENT_IDS) {
+    for (const toolbar of itemToolbars(doc)) removeToolbarControls(toolbar);
+    for (const id of CONTEXT_MENU_ELEMENT_IDS) {
       doc.getElementById(id)?.remove();
     }
   } catch {

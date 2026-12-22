@@ -42,6 +42,15 @@ async function onMainWindowUnload({ window }, reason) {
   await Zotero.__addonInstance__?.hooks.onMainWindowUnload(window);
 }
 
+// Zotero 11 can create and unload library tabs independently of the window.
+function onLibraryViewLoad({ window, libraryView }) {
+  Zotero.__addonInstance__?.hooks.onLibraryViewLoad(window, libraryView);
+}
+
+function onLibraryViewUnload({ window, libraryView }) {
+  Zotero.__addonInstance__?.hooks.onLibraryViewUnload(window, libraryView);
+}
+
 async function shutdown({ id, version, resourceURI, rootURI }, reason) {
   // 始终执行清理 - 即使是 APP_SHUTDOWN 也要关闭 HTTP 服务器和定时器
   // 否则 server socket 会阻止进程退出
