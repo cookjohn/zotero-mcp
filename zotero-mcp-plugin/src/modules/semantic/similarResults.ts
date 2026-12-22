@@ -72,26 +72,40 @@ export function groupHitsByItem<T extends ScoredItem>(
 }
 
 /**
- * Return the `topK` best items for a chunk-level search.
+ * Keep a descending window of hits during the vector scan. With capacity
+ * K * M and at most M chunks per item, a full window always contains at
+ * least K distinct items, even if a single book matches thousands of times.
  *
- * A fixed window of `topK * 3` chunks is filled by a few long documents whose
- * chunks all match, so a search for 10 items could return 2. Widen the window
- * (doubling, up to `topK * 30` chunks) until it covers `topK` distinct items
- * or the store has no more hits. The first pass is the old window, so searches
- * that were already complete cost nothing extra.
+ * Replace an item's weakest chunk before evicting any other item. Equal
+ * scores retain their scan order. Raw chunk searches omit the per-item cap.
  */
-export async function searchTopItems<T extends ScoredItem>(
-  fetchHits: (limit: number) => Promise<T[]>,
-  topK: number,
-): Promise<ItemHitGroup<T>[]> {
-  const maxLimit = topK * 30;
-  let limit = topK * 3;
-  for (;;) {
-    const hits = await fetchHits(limit);
-    const groups = groupHitsByItem(hits);
-    if (groups.length >= topK || hits.length < limit || limit >= maxLimit) {
-      return groups.slice(0, topK);
-    }
-    limit = Math.min(limit * 2, maxLimit);
+export function offerChunk<T extends ScoredItem>(
+  hits: T[],
+  hit: T,
+  capacity: number,
+  maxChunksPerItem?: number,
+): void {
+  if (capacity <= 0 || (hits.length >= capacity && hit.score <= hits[hits.length - 1].score)) {
+    return;
   }
+  if (maxChunksPerItem !== undefined) {
+    let count = 0;
+    for (let i = 0; i < hits.length; i++) {
+      if (hits[i].itemKey !== hit.itemKey) continue;
+      if (++count === maxChunksPerItem) {
+        if (hit.score <= hits[i].score) return;
+        hits.splice(i, 1);
+        break;
+      }
+    }
+  }
+  let lo = 0;
+  let hi = hits.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (hits[mid].score < hit.score) hi = mid;
+    else lo = mid + 1;
+  }
+  hits.splice(lo, 0, hit);
+  if (hits.length > capacity) hits.pop();
 }

@@ -11,7 +11,7 @@
 import { getEmbeddingService, EmbeddingService, EmbeddingAPIError, EmbeddingErrorType } from './embeddingService';
 import { getVectorStore, VectorStore, SearchResult } from './vectorStore';
 import { getTextChunker, TextChunker } from './textChunker';
-import { bestHitPerItem, searchTopItems } from './similarResults';
+import { bestHitPerItem, groupHitsByItem } from './similarResults';
 import { limitPdfText, PDF_LIMIT_PREF } from './fullTextLimit';
 import { TextFormatter } from '../textFormatter';
 import { PDFProcessor } from '../pdfProcessor';
@@ -236,37 +236,36 @@ export class SemanticSearchService {
       // 2. Vector search - use detected language when language option is 'all' for better performance
       // This significantly reduces search space (up to 50% reduction)
       const searchLanguage = language === 'all' ? queryEmbedding.language : language;
-      ztoolkit.log(`[SemanticSearch] Step 2: Vector search (topK=${topK * 3}, minScore=${minScore}, lang=${searchLanguage})...`);
-      const itemGroups = await searchTopItems(
-        (limit) =>
-          this.vectorStore.search(queryEmbedding.embedding, {
-            topK: limit,
-            language: searchLanguage,
-            itemKeys,
-            minScore
-          }),
-        topK
-      );
+      const maxChunksPerItem = 3;
+      ztoolkit.log(`[SemanticSearch] Step 2: Vector search (topK=${topK}, minScore=${minScore}, lang=${searchLanguage})...`);
+      const hits = await this.vectorStore.search(queryEmbedding.embedding, {
+        topK: topK * maxChunksPerItem,
+        maxChunksPerItem,
+        language: searchLanguage,
+        itemKeys,
+        minScore
+      });
+      const itemGroups = groupHitsByItem(hits).slice(0, topK);
       ztoolkit.log(`[SemanticSearch] Step 3: Aggregated into ${itemGroups.length} unique items`);
 
       const finalResults: SemanticSearchResult[] = itemGroups.map(g => ({
         itemKey: g.itemKey,
         title: '',
         score: g.maxScore,
-        matchedChunks: g.hits.slice(0, 3).map(h => ({
+        matchedChunks: g.hits.map(h => ({
           chunkId: h.chunkId,
           text: h.chunkText,
           score: h.score
         }))
       }));
 
-      // 5. Fill in item metadata
+      // 4. Fill in item metadata
       await this.fillItemMetadata(finalResults);
 
       const searchTime = Date.now() - startTime;
       ztoolkit.log(`[SemanticSearch] Found ${finalResults.length} results in ${searchTime}ms`);
 
-      return finalResults.slice(0, topK);
+      return finalResults;
 
     } catch (error) {
       ztoolkit.log(`[SemanticSearch] Search error: ${error}`, 'error');
