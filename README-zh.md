@@ -319,9 +319,9 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 
 ## 🔧 API 参考（MCP 工具列表）
 
-插件集成的 MCP 服务器提供以下 **32 个工具**，分为 6 大类：
+插件集成的 MCP 服务器提供以下 **34 个工具**，分为 6 大类：
 
-### 一、搜索与查询（7 个）
+### 一、搜索与查询（8 个）
 
 #### `search_library`
 高级文献库搜索，支持多维度筛选、布尔运算、相关性评分和智能模式控制。
@@ -382,6 +382,14 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | `include` | object | 控制包含哪些内容：pdf/attachments/notes/abstract/webpage |
 | `contentControl` | object | 高级内容控制（preserveOriginal/allowExtended/maxContentLength 等） |
 | `format` | string | 输出格式：json（结构化）或 text（纯文本） |
+
+#### `get_trash`
+列出指定文库 Zotero 回收站中的条目，返回分页结果（包含 `key`、`title`、`itemType`，子条目附带 `parentItemKey`）。
+
+| 参数 | 类型 | 描述 |
+|---|---|---|
+| `libraryID` | number | 目标文库（默认个人文库） |
+| `limit` / `offset` | number | 分页控制（默认 limit=100，offset=0） |
 
 ### 二、分类管理（4 个）
 
@@ -444,7 +452,7 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | `itemKeys` | string[] | 指定条目（get 操作） |
 | `limit` | number | 最大结果数 |
 
-### 五、写入操作（6 个，可在偏好设置中禁用）
+### 五、写入操作（7 个，可在偏好设置中禁用）
 
 #### `write_note`
 创建或修改 Zotero 笔记，支持 Markdown 自动转换为 HTML。
@@ -517,6 +525,14 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | 参数 | 类型 | 描述 |
 |---|---|---|
 | `itemKeys` | string[] | **必需**，要移入回收站的条目 Key 列表（自动去重） |
+| `libraryID` | number | 目标文库（默认个人文库） |
+
+#### `restore_item`
+将一个或多个条目从 Zotero 回收站复原到文库。复原顶层条目时，其位于回收站中的子笔记和附件也会一并复原。
+
+| 参数 | 类型 | 描述 |
+|---|---|---|
+| `itemKeys` | string[] | **必需**，要从回收站复原的条目 Key 列表（自动去重） |
 | `libraryID` | number | 目标文库（默认个人文库） |
 
 ### 六、引文与参考文献（3 个）

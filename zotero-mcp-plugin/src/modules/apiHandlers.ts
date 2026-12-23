@@ -1531,6 +1531,254 @@ export async function handleRemoveItemsFromCollection(
   }
 }
 
+function summarizeTrashItem(item: Zotero.Item): {
+  key: string;
+  title: string;
+  itemType: string;
+  parentItemKey?: string;
+} {
+  const summary: {
+    key: string;
+    title: string;
+    itemType: string;
+    parentItemKey?: string;
+  } = {
+    key: item.key,
+    title: item.getDisplayTitle ? item.getDisplayTitle() : "",
+    itemType: Zotero.ItemTypes.getName(item.itemTypeID),
+  };
+  if (item.parentKey) {
+    summary.parentItemKey = item.parentKey;
+  }
+  return summary;
+}
+
+/**
+ * Lists items in Zotero Trash for a library.
+ * Uses Zotero.Items.getDeleted(), which is available in Zotero 7-10.
+ */
+export async function handleGetTrash(
+  query: URLSearchParams,
+): Promise<HttpResponse> {
+  try {
+    const libraryID = resolveLibraryID(query);
+    const rawLimit = parseInt(query.get("limit") || "100", 10);
+    const rawOffset = parseInt(query.get("offset") || "0", 10);
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 0 ? rawLimit : 100;
+    const offset =
+      Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+
+    const deletedIDs = (await Zotero.Items.getDeleted(
+      libraryID,
+      true,
+    )) as number[];
+    const allIDs = Array.isArray(deletedIDs) ? deletedIDs : [];
+    const total = allIDs.length;
+    const pageIDs = allIDs.slice(offset, offset + limit);
+
+    let items: Zotero.Item[] = [];
+    if (pageIDs.length > 0) {
+      const loaded = (await Zotero.Items.getAsync(pageIDs)) as Zotero.Item[];
+      const byID = new Map(loaded.map((item) => [item.id, item]));
+      items = pageIDs
+        .map((id) => byID.get(id))
+        .filter((item): item is Zotero.Item => Boolean(item));
+      if (items.length > 0) {
+        // Zotero 9/10 loads item data lazily per library (#105)
+        await Zotero.Items.loadDataTypes(items);
+      }
+    }
+
+    return {
+      status: 200,
+      statusText: "OK",
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Total-Count": total.toString(),
+      },
+      body: JSON.stringify({
+        libraryID,
+        pagination: {
+          limit,
+          offset,
+          total,
+          hasMore: offset + pageIDs.length < total,
+        },
+        items: items.map(summarizeTrashItem),
+      }),
+    };
+  } catch (e) {
+    const error = e instanceof Error ? e : new Error(String(e));
+    const status = (error as any).status || 500;
+    Zotero.logError(error);
+    return {
+      status,
+      statusText: status === 400 ? "Bad Request" : "Internal Server Error",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({
+        error: status === 400 ? error.message : "An unexpected error occurred",
+      }),
+    };
+  }
+}
+
+/**
+ * Restores items from Zotero Trash. Mirrors Zotero's "Restore to Library":
+ * restoring a top-level item also restores its trashed child notes and
+ * attachments.
+ */
+export async function handleRestoreItem(
+  _params: Record<string, string>,
+  body: { itemKeys?: string[]; libraryID?: number },
+): Promise<HttpResponse> {
+  try {
+    const keys = Array.isArray(body.itemKeys)
+      ? [
+          ...new Set(
+            body.itemKeys.map((key) => String(key).trim()).filter(Boolean),
+          ),
+        ]
+      : [];
+
+    if (keys.length === 0) {
+      return {
+        status: 400,
+        statusText: "Bad Request",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ error: "itemKeys array is required" }),
+      };
+    }
+
+    const libraryID = body.libraryID ?? Zotero.Libraries.userLibraryID;
+    const items: Zotero.Item[] = [];
+    const notFound: string[] = [];
+
+    for (const key of keys) {
+      const item = await Zotero.Items.getByLibraryAndKeyAsync(
+        libraryID,
+        key,
+      );
+      if (item) {
+        items.push(item);
+      } else {
+        notFound.push(key);
+      }
+    }
+
+    if (items.length === 0) {
+      return {
+        status: 404,
+        statusText: "Not Found",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({
+          error: `No items found in library ${libraryID}`,
+          notFound,
+        }),
+      };
+    }
+
+    // Zotero 9/10 loads item data lazily per library; childItems is needed to
+    // find trashed children of restored top-level items.
+    await Zotero.Items.loadDataTypes(items);
+
+    const restored: Array<{
+      key: string;
+      title: string;
+      itemType: string;
+      parentItemKey?: string;
+    }> = [];
+    const notInTrash: string[] = [];
+    const restoredIDs = new Set<number>();
+    const notifierQueue = createNotifierQueue();
+    let writeFailed = false;
+    let writeError: unknown;
+
+    const restoreItem = async (item: Zotero.Item) => {
+      if (restoredIDs.has(item.id)) return;
+      restoredIDs.add(item.id);
+      const summary = summarizeTrashItem(item);
+      item.deleted = false;
+      await item.saveTx(notifierSaveOptions(notifierQueue));
+      restored.push(summary);
+    };
+
+    try {
+      for (const item of items) {
+        if (restoredIDs.has(item.id)) continue;
+        if (!item.deleted) {
+          notInTrash.push(item.key);
+          continue;
+        }
+
+        await restoreItem(item);
+
+        // Restoring a top-level item also restores its trashed children,
+        // matching Zotero's own restoreSelectedItems() behavior.
+        if (!item.parentKey) {
+          const childIDs: number[] = [];
+          if (!item.isNote()) {
+            childIDs.push(...item.getNotes(true));
+          }
+          if (!item.isAttachment()) {
+            childIDs.push(...item.getAttachments(true));
+          }
+          if (childIDs.length > 0) {
+            const children = (await Zotero.Items.getAsync([
+              ...new Set(childIDs),
+            ])) as Zotero.Item[];
+            const trashedChildren = children.filter((child) => child?.deleted);
+            if (trashedChildren.length > 0) {
+              await Zotero.Items.loadDataTypes(trashedChildren);
+              for (const child of trashedChildren) {
+                await restoreItem(child);
+              }
+            }
+          }
+        }
+      }
+    } catch (error) {
+      writeFailed = true;
+      writeError = error;
+    }
+
+    // A batch can fail after earlier saveTx calls have committed. Hand their
+    // queued notifications to the deferred committer before surfacing the
+    // error, matching the other write handlers.
+    const notification = await commitNotifierQueue(
+      notifierQueue,
+      `restore ${restored.length} item(s) from trash`,
+    );
+    if (writeFailed) throw writeError;
+
+    ztoolkit.log(
+      `[ApiHandlers] Restored ${restored.length} item(s) from trash`,
+    );
+
+    return {
+      status: 200,
+      statusText: "OK",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({
+        success: true,
+        notificationStatus: notification.status,
+        restoredCount: restored.length,
+        restored,
+        notInTrash,
+        notFound,
+      }),
+    };
+  } catch (e) {
+    const error = e instanceof Error ? e : new Error(String(e));
+    Zotero.logError(error);
+    return {
+      status: 500,
+      statusText: "Internal Server Error",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({ error: error.message }),
+    };
+  }
+}
+
 /**
  * Moves items to Zotero Trash. Permanent deletion is intentionally unsupported.
  */

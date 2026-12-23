@@ -205,9 +205,9 @@ Here are some screenshots demonstrating the functionality of Zotero MCP:
 
 ## 🔧 API Reference (MCP Tools)
 
-The integrated MCP server provides **32 tools** in 6 categories:
+The integrated MCP server provides **34 tools** in 6 categories:
 
-### 1. Search & Query (7 tools)
+### 1. Search & Query (8 tools)
 
 #### `search_library`
 Advanced library search with multi-dimensional filtering, boolean operators, relevance scoring, and intelligent mode control.
@@ -233,6 +233,10 @@ Get item abstract/summary. Params: `itemKey` (required), `format` (json/text).
 #### `get_content`
 Unified content extraction: PDF full-text, notes, abstracts, webpage snapshots from items or specific attachments.
 - `itemKey`, `attachmentKey`, `mode`, `include` (pdf/attachments/notes/abstract/webpage), `contentControl`, `format` (json/text)
+
+#### `get_trash`
+List items currently in Zotero Trash for a library. Returns paginated entries with `key`, `title`, `itemType`, and `parentItemKey` (for child notes/attachments).
+- `libraryID`, `limit` (default 100), `offset` (default 0)
 
 ### 2. Collection Management (4 tools)
 
@@ -284,7 +288,7 @@ The plugin caches recognized text per attachment. Use *Clear OCR Cache* in setti
 Access cached full-text content database (read-only).
 - `action` (required: list/search/get/stats), `query`, `itemKeys`, `limit`
 
-### 5. Write Operations (6 tools, can be disabled in preferences)
+### 5. Write Operations (7 tools, can be disabled in preferences)
 
 #### `write_note`
 Create or modify Zotero notes. Supports Markdown auto-conversion to HTML.
@@ -314,6 +318,10 @@ Import items by identifier (DOI, arXiv, ISBN, PMID, ADS bibcode) using Zotero's 
 
 #### `trash_item`
 Move one or more items to Zotero Trash. Items stay recoverable until the user empties Trash; permanent deletion is not supported (`permanent` is rejected).
+- `itemKeys` (required, array of item keys; deduplicated), `libraryID`
+
+#### `restore_item`
+Restore one or more items from Zotero Trash back to the library. Restoring a top-level item also restores its trashed child notes and attachments.
 - `itemKeys` (required, array of item keys; deduplicated), `libraryID`
 
 ### 6. Citation & Bibliography (3 tools)
