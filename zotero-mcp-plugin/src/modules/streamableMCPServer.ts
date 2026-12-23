@@ -13,7 +13,9 @@ import {
   handleCreateCollection,
   handleUpdateCollection,
   handleDeleteCollection,
+  handleGetTrash,
   handleTrashItems,
+  handleRestoreItem,
   handleAddItemsToCollection,
   handleRemoveItemsFromCollection,
 } from './apiHandlers';
@@ -305,6 +307,9 @@ export class StreamableMCPServer {
     // MCP annotation: tools that only read Zotero data. Write tools
     // below must not be marked read-only.
     const readOnly = { annotations: { readOnlyHint: true } };
+    // MCP annotation: non-read-only tools that modify Zotero data, such as
+    // restore_item. Hidden and refused while write operations are disabled.
+    const writable = { annotations: { readOnlyHint: false, destructiveHint: false } };
 
     return [
       {
@@ -742,6 +747,22 @@ export class StreamableMCPServer {
         },
       },
       {
+        name: 'get_trash',
+        ...readOnly,
+        description: 'List items currently in Zotero Trash for a library (paginated). Use the returned item keys with restore_item to recover them. Items stay in Trash until the user empties it.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            libraryID: {
+              type: 'number',
+              description: 'Optional target Zotero library ID. Defaults to the user library when omitted.'
+            },
+            limit: { type: 'number', description: 'Maximum items to return (default: 100)' },
+            offset: { type: 'number', description: 'Pagination offset (default: 0)' },
+          },
+        },
+      },
+      {
         name: 'trash_item',
         description: 'Move one or more items to Zotero Trash. Items remain recoverable until the user empties Trash; permanent deletion is not supported.',
         inputSchema: {
@@ -756,6 +777,27 @@ export class StreamableMCPServer {
               items: { type: 'string' },
               minItems: 1,
               description: 'Item keys to move to Trash, e.g. ["ABCD1234"]'
+            },
+          },
+          required: ['itemKeys'],
+        },
+      },
+      {
+        name: 'restore_item',
+        ...writable,
+        description: 'Restore one or more items from Zotero Trash back to the library. Restoring a top-level item also restores its trashed child notes and attachments. Use get_trash to find item keys currently in Trash. Requires write operations to be enabled.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            libraryID: {
+              type: 'number',
+              description: 'Optional target Zotero library ID. Defaults to the user library when omitted.'
+            },
+            itemKeys: {
+              type: 'array',
+              items: { type: 'string' },
+              minItems: 1,
+              description: 'Item keys to restore from Trash, e.g. ["ABCD1234"]'
             },
           },
           required: ['itemKeys'],
@@ -1285,6 +1327,7 @@ export class StreamableMCPServer {
       write_item: true,
       add_by_identifier: true,
       trash_item: true,
+      restore_item: true,
     };
     const builtinTools = writeEnabled === true
       ? filteredTools
@@ -1409,6 +1452,10 @@ export class StreamableMCPServer {
           break;
         }
 
+        case 'get_trash':
+          result = await this.callGetTrash(args);
+          break;
+
         case 'trash_item': {
           const writeEnabledTI = Zotero.Prefs.get('extensions.zotero.zotero-mcp-plugin.write.enabled', true);
           if (writeEnabledTI !== true) {
@@ -1423,6 +1470,21 @@ export class StreamableMCPServer {
           }
           result = await runSerializedWrite(() =>
             this.callTrashItems({ ...args, itemKeys }),
+          );
+          break;
+        }
+
+        case 'restore_item': {
+          const writeEnabledRI = Zotero.Prefs.get('extensions.zotero.zotero-mcp-plugin.write.enabled', true);
+          if (writeEnabledRI !== true) {
+            throw new Error('Write operations are currently disabled. Please go to Zotero → Tools → Add-ons → Zotero MCP Plugin → Preferences, and enable "Write Operations" to use this feature.');
+          }
+          const restoreKeys = this.coerceStringArray(args?.itemKeys);
+          if (!restoreKeys || restoreKeys.length === 0) {
+            throw new Error(`itemKeys array is required, e.g. ["ABCD1234"]. Received: ${JSON.stringify(args?.itemKeys)}`);
+          }
+          result = await runSerializedWrite(() =>
+            this.callRestoreItem({ ...args, itemKeys: restoreKeys }),
           );
           break;
         }
@@ -1918,6 +1980,22 @@ export class StreamableMCPServer {
 
   private async callTrashItems(args: any): Promise<any> {
     const response = await handleTrashItems({}, args);
+    return response.body ? JSON.parse(response.body) : response;
+  }
+
+  private async callGetTrash(args: any): Promise<any> {
+    const queryParams = new URLSearchParams();
+    for (const [key, value] of Object.entries(args || {})) {
+      if (value !== undefined && value !== null) {
+        queryParams.append(key, String(value));
+      }
+    }
+    const response = await handleGetTrash(queryParams);
+    return response.body ? JSON.parse(response.body) : response;
+  }
+
+  private async callRestoreItem(args: any): Promise<any> {
+    const response = await handleRestoreItem({}, args);
     return response.body ? JSON.parse(response.body) : response;
   }
 

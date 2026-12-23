@@ -94,6 +94,8 @@ const BUILTIN_TOOL_NAMES = new Set<string>([
   'write_item',
   'add_by_identifier',
   'trash_item',
+  'get_trash',
+  'restore_item',
   'export_bibliography',
   'get_citation',
   'list_citation_styles',

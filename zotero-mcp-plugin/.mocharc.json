@@ -8,6 +8,7 @@
   ],
   "node-option": [
     "experimental-strip-types",
+    "experimental-transform-types",
     "no-warnings",
     "import=./test/ts-resolve-hooks.mjs"
   ]
