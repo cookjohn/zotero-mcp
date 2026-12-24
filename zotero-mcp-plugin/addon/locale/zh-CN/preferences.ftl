@@ -113,6 +113,20 @@ pref-rate-limit-rpm-label = 每分钟请求数：
 pref-rate-limit-tpm-label = 每分钟令牌数：
 pref-rate-limit-cost-label = $/1M 令牌
 pref-rate-limit-zero-hint = 0 = 不限
+# Rerank semantic search results
+pref-reranking-title = 搜索结果重排序
+pref-reranking-summary-off = 关闭
+pref-reranking-enable-text = 启用重排序
+pref-reranking-enable-sub = 用重排序模型对语义搜索结果重新排序
+pref-reranking-privacy-hint = 每次搜索会把查询内容、候选文献的标题和匹配段落发送给该服务，可能产生 API 费用。
+pref-reranking-api-base-hint = 支持任何兼容 Cohere/Jina 格式的服务，请求发往 {"{"}API Base URL{"}"}/rerank。
+pref-reranking-api-key-hint = 留空时，若与嵌入 API 使用同一服务器，则复用嵌入 API 的密钥。
+pref-reranking-candidates-label = 候选数
+pref-reranking-candidates-hint = 从向量搜索结果中取多少篇文献重排序（5-100，默认 30）。
+pref-reranking-timeout-label = 重排序超时（秒）
+pref-reranking-timeout-hint = 5-120 秒（默认 30）。重排序失败时保留向量搜索的顺序。
+pref-reranking-test-suspicious = ⚠ 已连接，但分数不合理，请确认填写的是重排序模型。
+
 pref-ocr-title = 扫描版 PDF 的 OCR
 pref-ocr-summary-off = 关闭
 pref-ocr-enable-text = 启用 OCR 回退

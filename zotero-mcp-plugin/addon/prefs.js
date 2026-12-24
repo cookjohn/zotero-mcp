@@ -13,3 +13,11 @@ pref("ocr.deepseek.endpoint", "https://api.deepseek.com/v1/tools/ocr");
 pref("ocr.deepseek.purpose", "text_recognition");
 pref("ocr.ocrmypdf.executable", "");
 pref("ocr.ocrmypdf.languages", "eng");
+// Optional reranking of semantic search results. Disabled by default;
+// enabling it sends the query and matching passages to the configured API.
+pref("reranking.enabled", false);
+pref("reranking.apiBase", "");
+pref("reranking.apiKey", "");
+pref("reranking.model", "");
+pref("reranking.candidates", 30);
+pref("reranking.timeoutSeconds", 30);

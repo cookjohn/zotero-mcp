@@ -20,6 +20,12 @@ declare namespace _ZoteroTypes {
       "ocr.deepseek.purpose": string;
       "ocr.ocrmypdf.executable": string;
       "ocr.ocrmypdf.languages": string;
+      "reranking.enabled": boolean;
+      "reranking.apiBase": string;
+      "reranking.apiKey": string;
+      "reranking.model": string;
+      "reranking.candidates": number;
+      "reranking.timeoutSeconds": number;
     };
   }
 }

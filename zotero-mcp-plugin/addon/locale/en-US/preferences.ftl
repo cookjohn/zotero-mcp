@@ -113,6 +113,20 @@ pref-rate-limit-rpm-label = Requests per Minute:
 pref-rate-limit-tpm-label = Tokens per Minute:
 pref-rate-limit-cost-label = $/1M Tokens
 pref-rate-limit-zero-hint = 0 = unlimited
+# Rerank semantic search results
+pref-reranking-title = Rerank Search Results
+pref-reranking-summary-off = Off
+pref-reranking-enable-text = Enable Reranking
+pref-reranking-enable-sub = Reorder semantic search results with a rerank model
+pref-reranking-privacy-hint = Each search sends the query plus the titles and matching passages of the candidates to this service. API charges may apply.
+pref-reranking-api-base-hint = Any Cohere/Jina-compatible service. Requests go to {"{"}API Base URL{"}"}/rerank.
+pref-reranking-api-key-hint = Leave empty to reuse the embedding API key when both use the same server.
+pref-reranking-candidates-label = Candidates
+pref-reranking-candidates-hint = Items from vector search to rerank (5-100, default 30).
+pref-reranking-timeout-label = Rerank Timeout (seconds)
+pref-reranking-timeout-hint = 5-120 seconds (default 30). If reranking fails, results keep the vector order.
+pref-reranking-test-suspicious = ⚠ Connected, but the scores look wrong. Check that this is a rerank model.
+
 pref-ocr-title = OCR for Scanned PDFs
 pref-ocr-summary-off = Off
 pref-ocr-enable-text = Enable OCR Fallback

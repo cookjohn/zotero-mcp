@@ -107,6 +107,20 @@ pref-rate-limit-rpm-label = リクエスト数/分:
 pref-rate-limit-tpm-label = トークン数/分:
 pref-rate-limit-cost-label = $/1Mトークン
 pref-rate-limit-zero-hint = 0 = 無制限
+# Rerank semantic search results
+pref-reranking-title = 検索結果のリランク
+pref-reranking-summary-off = オフ
+pref-reranking-enable-text = リランクを有効にする
+pref-reranking-enable-sub = リランクモデルでセマンティック検索の結果を並べ替えます
+pref-reranking-privacy-hint = 検索のたびに、クエリと候補のタイトルおよび一致箇所をこのサービスへ送信します。API 料金が発生する場合があります。
+pref-reranking-api-base-hint = Cohere/Jina 互換のサービスに対応します。リクエスト先は {"{"}API Base URL{"}"}/rerank です。
+pref-reranking-api-key-hint = 空欄の場合、埋め込み API と同じサーバーであればそのキーを再利用します。
+pref-reranking-candidates-label = 候補数
+pref-reranking-candidates-hint = ベクトル検索の結果からリランクする件数（5～100、既定値 30）。
+pref-reranking-timeout-label = リランクのタイムアウト（秒）
+pref-reranking-timeout-hint = 5～120 秒（既定値 30）。失敗した場合はベクトル検索の順序を維持します。
+pref-reranking-test-suspicious = ⚠ 接続できましたが、スコアが不自然です。リランクモデルか確認してください。
+
 pref-ocr-title = スキャンした PDF の OCR
 pref-ocr-summary-off = オフ
 pref-ocr-enable-text = 必要な場合に OCR を使う

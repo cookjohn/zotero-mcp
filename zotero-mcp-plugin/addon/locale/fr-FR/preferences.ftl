@@ -113,6 +113,20 @@ pref-rate-limit-rpm-label = Requetes par minute :
 pref-rate-limit-tpm-label = Tokens par minute :
 pref-rate-limit-cost-label = $/1M Tokens
 pref-rate-limit-zero-hint = 0 = illimite
+# Rerank semantic search results
+pref-reranking-title = Réordonner les résultats (reranking)
+pref-reranking-summary-off = Désactivé
+pref-reranking-enable-text = Activer le reranking
+pref-reranking-enable-sub = Réordonne les résultats de la recherche sémantique avec un modèle de reranking
+pref-reranking-privacy-hint = Chaque recherche envoie à ce service la requête, les titres et les passages correspondants des candidats. Des frais d’API peuvent s’appliquer.
+pref-reranking-api-base-hint = Tout service compatible Cohere/Jina. Les requêtes sont envoyées à {"{"}API Base URL{"}"}/rerank.
+pref-reranking-api-key-hint = Laisser vide pour réutiliser la clé de l’API d’embedding si les deux utilisent le même serveur.
+pref-reranking-candidates-label = Candidats
+pref-reranking-candidates-hint = Nombre d’éléments issus de la recherche vectorielle à réordonner (5-100, 30 par défaut).
+pref-reranking-timeout-label = Délai du reranking (secondes)
+pref-reranking-timeout-hint = 5-120 secondes (30 par défaut). En cas d’échec, l’ordre vectoriel est conservé.
+pref-reranking-test-suspicious = ⚠ Connecté, mais les scores semblent incorrects. Vérifiez qu’il s’agit d’un modèle de reranking.
+
 pref-ocr-title = OCR des PDF numérisés
 pref-ocr-summary-off = Désactivé
 pref-ocr-enable-text = Activer l’OCR si nécessaire

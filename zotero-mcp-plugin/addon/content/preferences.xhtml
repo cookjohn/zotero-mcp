@@ -32,6 +32,13 @@
     <!-- Semantic search settings -->
     <preference id="extensions.zotero.zotero-mcp-plugin.semantic.enabled" name="extensions.zotero.zotero-mcp-plugin.semantic.enabled" type="bool" />
     <preference id="extensions.zotero.zotero-mcp-plugin.semantic.autoUpdate" name="extensions.zotero.zotero-mcp-plugin.semantic.autoUpdate" type="bool" />
+    <!-- Optional reranking of semantic search results; disabled by default -->
+    <preference id="extensions.zotero.zotero-mcp-plugin.reranking.enabled" name="extensions.zotero.zotero-mcp-plugin.reranking.enabled" type="bool" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.reranking.apiBase" name="extensions.zotero.zotero-mcp-plugin.reranking.apiBase" type="string" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.reranking.apiKey" name="extensions.zotero.zotero-mcp-plugin.reranking.apiKey" type="string" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.reranking.model" name="extensions.zotero.zotero-mcp-plugin.reranking.model" type="string" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.reranking.candidates" name="extensions.zotero.zotero-mcp-plugin.reranking.candidates" type="int" />
+    <preference id="extensions.zotero.zotero-mcp-plugin.reranking.timeoutSeconds" name="extensions.zotero.zotero-mcp-plugin.reranking.timeoutSeconds" type="int" />
     <!-- Optional OCR for PDFs without a text layer (#136); disabled by default -->
     <preference id="extensions.zotero.zotero-mcp-plugin.ocr.enabled" name="extensions.zotero.zotero-mcp-plugin.ocr.enabled" type="bool" />
     <preference id="extensions.zotero.zotero-mcp-plugin.ocr.provider" name="extensions.zotero.zotero-mcp-plugin.ocr.provider" type="string" />
@@ -628,6 +635,78 @@
                     preference="extensions.zotero.zotero-mcp-plugin.embedding.costPer1M"
                     placeholder="0.02"
                   />
+                </html:div>
+              </html:div>
+            </html:div>
+          </html:div>
+
+          <!-- Collapsible: rerank semantic search results (default off) -->
+          <html:div class="zmp-ex" style="margin-top:16px" id="reranking-panel">
+            <html:div class="zmp-ex-h" id="reranking-toggle">
+              <html:span class="zmp-ex-a">▶</html:span>
+              <html:span class="zmp-ex-t" data-l10n-id="pref-reranking-title"></html:span>
+              <html:span class="zmp-ex-m" id="reranking-summary"></html:span>
+            </html:div>
+            <html:div class="zmp-ex-b">
+              <html:div class="zmp-sw">
+                <html:div>
+                  <html:div class="zmp-sw-text" data-l10n-id="pref-reranking-enable-text"></html:div>
+                  <html:div class="zmp-sw-sub" data-l10n-id="pref-reranking-enable-sub"></html:div>
+                </html:div>
+                <html:label class="zmp-tog">
+                  <html:input type="checkbox"
+                    id="zotero-prefpane-__addonRef__-reranking-enabled"
+                  />
+                  <html:span class="zmp-tog-track"></html:span>
+                </html:label>
+              </html:div>
+
+              <html:div id="reranking-settings-container">
+                <html:div class="zmp-fh" data-l10n-id="pref-reranking-privacy-hint"></html:div>
+                <html:div class="zmp-fg">
+                  <html:label class="zmp-fl" data-l10n-id="pref-embedding-api-base-label"></html:label>
+                  <html:input type="text" class="zmp-fi zmp-fi-l zmp-fi-mono"
+                    id="zotero-prefpane-__addonRef__-reranking-api-base"
+                    placeholder="https://api.siliconflow.cn/v1"
+                  />
+                  <html:div class="zmp-fh" data-l10n-id="pref-reranking-api-base-hint"></html:div>
+                </html:div>
+                <html:div class="zmp-fg">
+                  <html:label class="zmp-fl" data-l10n-id="pref-embedding-api-key-label"></html:label>
+                  <html:input type="password" class="zmp-fi zmp-fi-l zmp-fi-mono"
+                    id="zotero-prefpane-__addonRef__-reranking-api-key"
+                    placeholder="sk-..."
+                  />
+                  <html:div class="zmp-fh" data-l10n-id="pref-reranking-api-key-hint"></html:div>
+                </html:div>
+                <html:div class="zmp-fg">
+                  <html:label class="zmp-fl" data-l10n-id="pref-embedding-model-label"></html:label>
+                  <html:input type="text" class="zmp-fi zmp-fi-l zmp-fi-mono"
+                    id="zotero-prefpane-__addonRef__-reranking-model"
+                    placeholder="Qwen/Qwen3-Reranker-8B"
+                  />
+                </html:div>
+                <html:div class="zmp-f2">
+                  <html:div class="zmp-fg">
+                    <html:label class="zmp-fl" data-l10n-id="pref-reranking-candidates-label"></html:label>
+                    <html:input type="number" class="zmp-fi zmp-fi-s"
+                      id="zotero-prefpane-__addonRef__-reranking-candidates"
+                      min="5" max="100" placeholder="30"
+                    />
+                    <html:div class="zmp-fh" data-l10n-id="pref-reranking-candidates-hint"></html:div>
+                  </html:div>
+                  <html:div class="zmp-fg">
+                    <html:label class="zmp-fl" data-l10n-id="pref-reranking-timeout-label"></html:label>
+                    <html:input type="number" class="zmp-fi zmp-fi-s"
+                      id="zotero-prefpane-__addonRef__-reranking-timeout"
+                      min="5" max="120" placeholder="30"
+                    />
+                    <html:div class="zmp-fh" data-l10n-id="pref-reranking-timeout-hint"></html:div>
+                  </html:div>
+                </html:div>
+                <html:div class="zmp-bg">
+                  <html:button class="zmp-b" id="test-reranking-button" data-l10n-id="pref-embedding-test-button-text"></html:button>
+                  <html:span id="reranking-test-result" style="font-size:12px; line-height:30px"></html:span>
                 </html:div>
               </html:div>
             </html:div>
