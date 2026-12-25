@@ -44,6 +44,8 @@ export default defineConfig({
     prefs: {
       // Keep clear of the default port so tests can run beside a live Zotero.
       [`${pkg.config.prefsPrefix}.mcp.server.port`]: 23125,
+      // The modal welcome prompt would block tests on a fresh profile.
+      "extensions.zotero.mcp.firstInstallPromptShown": true,
     },
   },
 

@@ -799,7 +799,7 @@ export class StreamableMCPServer {
       {
         name: 'search_fulltext',
         ...readOnly,
-        description: 'Search within full-text content of all documents. Returns matching passages with context. Use get_content with itemKey for complete text of a result.',
+        description: 'Find a phrase in the text of attachments, notes and abstracts. Returns passages with context; PDF matches include the page, which get_content accepts as pages to read around the match. If coverage.complete is false, repeat with start=coverage.nextStart to search the rest of the library.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -821,6 +821,7 @@ export class StreamableMCPServer {
             contextLength: { type: 'number', description: 'Context length around matches (overrides mode default)' },
             maxResults: { type: 'number', description: 'Maximum results to return (overrides mode default)' },
             caseSensitive: { type: 'boolean', description: 'Case sensitive search (default: false)' },
+            start: { type: 'number', description: 'Number of library items to skip; use coverage.nextStart of the previous response' },
           },
           required: ['q'],
         },
@@ -911,7 +912,7 @@ export class StreamableMCPServer {
       {
         name: 'fulltext_database',
         ...readOnly,
-        description: 'Access the cached full-text content database (read-only). Faster than re-extracting from Zotero. Actions: list (cached items), search (find text), get (retrieve content), stats (database info).',
+        description: 'Access the cached full-text content database (read-only). Text is capped per PDF when it is indexed (50K characters by default); use get_content for the full text. Actions: list (cached items), search (find text), get (retrieve content), stats (database info).',
         inputSchema: {
           type: 'object',
           properties: {

@@ -50,7 +50,8 @@ export function parsePageRange(value: unknown): PageRange {
   return { from, to };
 }
 
-function pageAt(pageStarts: number[], offset: number): number {
+/** 1-based page that contains `offset`. */
+export function pageAt(pageStarts: number[], offset: number): number {
   let page = 1;
   for (let i = 0; i < pageStarts.length && pageStarts[i] <= offset; i++) {
     page = i + 1;

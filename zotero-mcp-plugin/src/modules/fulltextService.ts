@@ -1,459 +1,239 @@
 /**
- * Fulltext Service for Zotero MCP Plugin
- * Handles extraction and retrieval of full-text content from various sources
+ * Full-text search over attachments, notes and abstracts.
+ *
+ * Zotero's own index is deliberately not used to preselect items: it stores
+ * CJK text with the spaces that line wrapping and letter-spacing leave inside
+ * words, so it cannot find such phrases at all. The extracted text is scanned
+ * instead, within a time budget, and the scan can be continued.
  */
 
-import { TextFormatter } from './textFormatter';
-import { extractPdfText } from './pdfTextExtraction';
-import { readZoteroCachedFulltext } from './zoteroFulltextCache';
+import {
+  AttachmentTextError,
+  extractAttachmentText,
+  getAttachmentKind,
+  loadItems,
+} from "./attachmentText";
+import { buildSearchPattern, findMatches, type TextMatch } from "./searchPattern";
+import { TextFormatter } from "./textFormatter";
+import { pageAt } from "./textWindow";
 
 declare let Zotero: any;
 declare let ztoolkit: ZToolkit;
 
-export class FulltextService {
-  /**
-   * Get comprehensive fulltext content for an item
-   * @param itemKey - The item key
-   * @returns Object containing all available text content
-   */
-  async getItemFulltext(
-    itemKey: string,
-    libraryID: number = Zotero.Libraries.userLibraryID,
-  ): Promise<any> {
-    try {
-      const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey);
-      if (!item) {
-        throw new Error(`Item with key ${itemKey} not found`);
-      }
+/** Stay below the 30 s after which clients commonly give up on a request. */
+const TIME_BUDGET_MS = 20_000;
+/** Let the UI breathe after this much uninterrupted work. */
+const YIELD_AFTER_MS = 30;
+const MAX_MATCHES_PER_ITEM = 10;
 
-      ztoolkit.log(`[FulltextService] Getting fulltext for item ${itemKey}`);
-
-      const result = {
-        itemKey,
-        title: item.getDisplayTitle(),
-        itemType: item.itemType,
-        abstract: this.getItemAbstract(item),
-        fulltext: {
-          attachments: [] as any[],
-          notes: [] as any[],
-          webpage: null,
-          total_length: 0
-        },
-        metadata: {
-          extractedAt: new Date().toISOString(),
-          sources: [] as string[]
-        }
-      };
-
-      // Get fulltext from attachments
-      const attachments = item.getAttachments();
-      for (const attachmentID of attachments) {
-        try {
-          const attachment = Zotero.Items.get(attachmentID);
-          const attachmentText = await this.getAttachmentContent(attachment);
-          if (attachmentText && attachmentText.content) {
-            result.fulltext.attachments.push(attachmentText);
-            result.fulltext.total_length += attachmentText.content.length;
-            (result.metadata.sources as string[]).push(attachmentText.type);
-          }
-        } catch (error) {
-          ztoolkit.log(`[FulltextService] Error extracting attachment ${attachmentID}: ${error}`, "warn");
-        }
-      }
-
-      // Get notes content
-      const notes = item.getNotes();
-      for (const noteID of notes) {
-        try {
-          const note = Zotero.Items.get(noteID);
-          const noteContent = this.getNoteContent(note);
-          if (noteContent) {
-            result.fulltext.notes.push(noteContent);
-            result.fulltext.total_length += noteContent.content.length;
-          }
-        } catch (error) {
-          ztoolkit.log(`[FulltextService] Error extracting note ${noteID}: ${error}`, "warn");
-        }
-      }
-
-      // Get webpage snapshot if available
-      const webpageContent = await this.getWebpageContent(item);
-      if (webpageContent) {
-        result.fulltext.webpage = webpageContent;
-        result.fulltext.total_length += webpageContent.content.length;
-        (result.metadata.sources as string[]).push('webpage');
-      }
-
-      ztoolkit.log(`[FulltextService] Extracted ${result.fulltext.total_length} characters from ${result.metadata.sources.length} sources`);
-
-      return result;
-    } catch (error) {
-      ztoolkit.log(`[FulltextService] Error in getItemFulltext: ${error}`, "error");
-      throw error;
-    }
-  }
-
-  /**
-   * Get content from a specific attachment
-   * @param attachment - Zotero attachment item
-   * @returns Object with attachment content and metadata
-   */
-  async getAttachmentContent(attachment: any): Promise<any> {
-    if (!attachment || !attachment.isAttachment()) {
-      return null;
-    }
-
-    try {
-      const attachmentType = attachment.attachmentContentType;
-      const filename = attachment.attachmentFilename;
-      const path = attachment.getFilePath();
-
-      ztoolkit.log(`[FulltextService] Processing attachment: ${filename} (${attachmentType})`);
-
-      let content = '';
-      let extractionMethod = 'unknown';
-
-      // Handle different attachment types
-      if (this.isPDFAttachment(attachment, attachmentType)) {
-        const pdf = await extractPdfText(attachment, {
-          filePath: attachment.getFilePath(),
-        });
-        content = pdf.text;
-        extractionMethod = pdf.source;
-        if (pdf.warnings.length > 0) {
-          ztoolkit.log(`[FulltextService] ${attachment.key}: ${pdf.warnings.join(' ')}`, 'warn');
-        }
-      } else if (attachmentType && (
-        attachmentType.includes('html') || 
-        attachmentType.includes('text') ||
-        attachmentType.includes('xml')
-      )) {
-        // Handle HTML/text files
-        content = await this.extractTextFromFile(path, attachmentType);
-        extractionMethod = 'file_reading';
-      } else if (attachment.isWebAttachment()) {
-        // Handle web attachments
-        content = await this.extractWebAttachmentContent(attachment);
-        extractionMethod = 'web_extraction';
-      } else {
-        // Try Zotero's built-in fulltext extraction
-        const fulltextContent = await readZoteroCachedFulltext(attachment);
-        if (fulltextContent) {
-          content = fulltextContent;
-          extractionMethod = 'zotero_builtin';
-        }
-      }
-
-      if (!content || content.trim().length === 0) {
-        return null;
-      }
-
-      return {
-        attachmentKey: attachment.key,
-        filename,
-        filePath: path || attachment.getFilePath(),
-        contentType: attachmentType,
-        type: this.categorizeAttachmentType(attachmentType),
-        content: content.trim(),
-        length: content.length,
-        extractionMethod,
-        extractedAt: new Date().toISOString()
-      };
-    } catch (error) {
-      ztoolkit.log(`[FulltextService] Error extracting attachment content: ${error}`, "error");
-      return null;
-    }
-  }
-
-  /**
-   * Get item abstract
-   * @param item - Zotero item
-   * @returns Abstract text or null
-   */
-  getItemAbstract(item: any): string | null {
-    try {
-      const abstract = item.getField('abstractNote');
-      return abstract && abstract.trim().length > 0 ? abstract.trim() : null;
-    } catch (error) {
-      return null;
-    }
-  }
-
-  /**
-   * Get note content
-   * @param note - Zotero note item
-   * @returns Note content object
-   */
-  getNoteContent(note: any): any {
-    try {
-      if (!note || !note.isNote()) {
-        return null;
-      }
-
-      const noteText = note.getNote();
-      if (!noteText || noteText.trim().length === 0) {
-        return null;
-      }
-
-      // Strip HTML tags for plain text
-      const plainText = noteText.replace(/<[^>]*>/g, '').trim();
-
-      return {
-        noteKey: note.key,
-        title: note.getNoteTitle() || 'Untitled Note',
-        content: plainText,
-        htmlContent: noteText,
-        length: plainText.length,
-        dateModified: note.dateModified,
-        type: 'note'
-      };
-    } catch (error) {
-      ztoolkit.log(`[FulltextService] Error extracting note content: ${error}`, "error");
-      return null;
-    }
-  }
-
-  /**
-   * Get webpage content from snapshots
-   * @param item - Zotero item
-   * @returns Webpage content or null
-   */
-  async getWebpageContent(item: any): Promise<any> {
-    try {
-      const url = item.getField('url');
-      if (!url) {
-        return null;
-      }
-
-      // Look for HTML snapshots
-      const attachments = item.getAttachments();
-      for (const attachmentID of attachments) {
-        const attachment = Zotero.Items.get(attachmentID);
-        if (attachment.attachmentContentType && attachment.attachmentContentType.includes('html')) {
-          const content = await this.extractTextFromFile(attachment.getFilePath(), 'text/html');
-          if (content && content.length > 0) {
-            return {
-              url,
-              filename: attachment.attachmentFilename,
-              filePath: attachment.getFilePath(),
-              content: content.trim(),
-              length: content.length,
-              type: 'webpage_snapshot',
-              extractedAt: new Date().toISOString()
-            };
-          }
-        }
-      }
-
-      return null;
-    } catch (error) {
-      ztoolkit.log(`[FulltextService] Error extracting webpage content: ${error}`, "error");
-      return null;
-    }
-  }
-
-  /**
-   * Search within fulltext content
-   * @param query - Search query
-   * @param options - Search options
-   * @returns Search results with context
-   */
-  async searchFulltext(query: string, options: any = {}): Promise<any> {
-    try {
-      const {
-        libraryID,
-        itemKeys = null,
-        contextLength = 200,
-        maxResults = 50,
-        caseSensitive = false
-      } = options;
-      ztoolkit.log(`[FulltextService] Searching fulltext for: "${query}"`);
-
-      const results = [];
-      const searchRegex = new RegExp(
-        query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 
-        caseSensitive ? 'g' : 'gi'
-      );
-
-      // Get items to search
-      let itemsToSearch;
-      if (itemKeys && Array.isArray(itemKeys)) {
-        itemsToSearch = (await Promise.all(itemKeys.map(key =>
-          Zotero.Items.getByLibraryAndKeyAsync(libraryID, key)
-        ))).filter(item => item);
-      } else {
-        // Search all items (limit for performance)
-        const allItems = await Zotero.Items.getAll(libraryID);
-        itemsToSearch = allItems.slice(0, 1000); // Limit for performance
-      }
-
-      for (const item of itemsToSearch) {
-        if (results.length >= maxResults) break;
-
-        try {
-          const fulltext = await this.getItemFulltext(item.key, libraryID);
-          const matches = [];
-
-          // Search in different content types
-          const searchSources = [
-            { content: fulltext.abstract, type: 'abstract' },
-            ...fulltext.fulltext.attachments.map((att: any) => ({ content: att.content, type: 'attachment', filename: att.filename })),
-            ...fulltext.fulltext.notes.map((note: any) => ({ content: note.content, type: 'note', title: note.title }))
-          ];
-
-          if (fulltext.fulltext.webpage) {
-            searchSources.push({ content: fulltext.fulltext.webpage.content, type: 'webpage' });
-          }
-
-          for (const source of searchSources) {
-            if (!source.content) continue;
-
-            const sourceMatches = [...source.content.matchAll(searchRegex)];
-            for (const match of sourceMatches) {
-              const startPos = Math.max(0, match.index - contextLength);
-              const endPos = Math.min(source.content.length, match.index + match[0].length + contextLength);
-              const context = source.content.substring(startPos, endPos);
-
-              matches.push({
-                type: source.type,
-                filename: source.filename || source.title || null,
-                match: match[0],
-                context: context.trim(),
-                position: match.index
-              });
-            }
-          }
-
-          if (matches.length > 0) {
-            results.push({
-              itemKey: item.key,
-              title: item.getDisplayTitle(),
-              itemType: item.itemType,
-              totalMatches: matches.length,
-              matches: matches.slice(0, 10), // Limit matches per item
-              relevanceScore: matches.length
-            });
-          }
-        } catch (error) {
-          ztoolkit.log(`[FulltextService] Error searching item ${item.key}: ${error}`, "warn");
-        }
-      }
-
-      // Sort by relevance
-      results.sort((a, b) => b.relevanceScore - a.relevanceScore);
-
-      return {
-        query,
-        totalResults: results.length,
-        results: results.slice(0, maxResults),
-        searchOptions: options,
-        searchedAt: new Date().toISOString()
-      };
-    } catch (error) {
-      ztoolkit.log(`[FulltextService] Error in searchFulltext: ${error}`, "error");
-      throw error;
-    }
-  }
-
-  /**
-   * Extract text from file based on content type
-   * @param filePath - Path to file
-   * @param contentType - MIME content type
-   * @returns Extracted text content
-   */
-  private async extractTextFromFile(filePath: string, contentType: string): Promise<string> {
-    try {
-      if (!filePath) {
-        return '';
-      }
-
-      if (contentType.includes('html') || contentType.includes('xml')) {
-        // Read HTML/XML and strip tags
-        const htmlContent = await Zotero.File.getContentsAsync(filePath);
-        return htmlContent.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-      } else if (contentType.includes('text')) {
-        // Read plain text
-        return await Zotero.File.getContentsAsync(filePath);
-      }
-
-      return '';
-    } catch (error) {
-      ztoolkit.log(`[FulltextService] Error reading file ${filePath}: ${error}`, "error");
-      return '';
-    }
-  }
-
-  /**
-   * Extract content from web attachments
-   * @param attachment - Web attachment item
-   * @returns Extracted content
-   */
-  private async extractWebAttachmentContent(attachment: any): Promise<string> {
-    try {
-      const url = attachment.getField('url');
-      if (!url) return '';
-
-      // Try to get cached web content or snapshot
-      const filePath = attachment.getFilePath();
-      if (filePath) {
-        try {
-          return await this.extractTextFromFile(filePath, 'text/html');
-        } catch (error) {
-          ztoolkit.log(`[FulltextService] Could not read web attachment file: ${filePath} - ${error}`, "warn");
-        }
-      }
-
-      return '';
-    } catch (error) {
-      ztoolkit.log(`[FulltextService] Error extracting web attachment: ${error}`, "error");
-      return '';
-    }
-  }
-
-  /**
-   * Check if attachment is a PDF file
-   * @param attachment - Attachment item
-   * @param contentType - MIME content type
-   * @returns True if attachment is PDF
-   */
-  private isPDFAttachment(attachment: any, contentType: string): boolean {
-    // Check MIME type
-    if (contentType && contentType.includes('pdf')) {
-      return true;
-    }
-    
-    // Check file extension
-    const filename = attachment.attachmentFilename || '';
-    if (filename.toLowerCase().endsWith('.pdf')) {
-      return true;
-    }
-    
-    // Check path extension
-    const path = attachment.getFilePath() || '';
-    if (path.toLowerCase().endsWith('.pdf')) {
-      return true;
-    }
-    
-    return false;
-  }
-
-  /**
-   * Categorize attachment type for better organization
-   * @param contentType - MIME content type
-   * @returns Category string
-   */
-  private categorizeAttachmentType(contentType: string): string {
-    if (!contentType) return 'unknown';
-    
-    if (contentType.includes('pdf')) return 'pdf';
-    if (contentType.includes('html')) return 'html';
-    if (contentType.includes('text')) return 'text';
-    if (contentType.includes('word') || contentType.includes('document')) return 'document';
-    if (contentType.includes('image')) return 'image';
-    if (contentType.includes('xml')) return 'xml';
-    
-    return 'other';
-  }
+export interface FulltextSearchOptions {
+  libraryID: number;
+  itemKeys?: string[] | null;
+  contextLength?: number;
+  maxResults?: number;
+  caseSensitive?: boolean;
+  /** Number of items to skip; pass `coverage.nextStart` to continue. */
+  start?: number;
 }
 
-export const fulltextService = new FulltextService();
+interface SearchMatch extends TextMatch {
+  type: "abstract" | "attachment" | "note";
+  filename: string | null;
+  attachmentKey?: string;
+  noteKey?: string;
+  page?: number;
+}
+
+export class FulltextService {
+  getItemAbstract(item: any): string | null {
+    try {
+      return item.getField("abstractNote")?.trim() || null;
+    } catch {
+      return null; // Field is not valid for this item type
+    }
+  }
+
+  async searchFulltext(
+    query: string,
+    options: FulltextSearchOptions,
+    now: () => number = Date.now,
+  ): Promise<any> {
+    const {
+      libraryID,
+      itemKeys = null,
+      contextLength = 200,
+      maxResults = 50,
+      caseSensitive = false,
+      start = 0,
+    } = options;
+    const pattern = buildSearchPattern(query, caseSensitive);
+
+    const items: any[] = itemKeys
+      ? (
+          await Promise.all(
+            itemKeys.map((key) =>
+              Zotero.Items.getByLibraryAndKeyAsync(libraryID, key),
+            ),
+          )
+        ).filter(Boolean)
+      : await Zotero.Items.getAll(libraryID, true);
+
+    const results: any[] = [];
+    const incomplete: Array<{ attachmentKey: string; reason: string }> = [];
+    const failedItems: string[] = [];
+    const started = now();
+    let lastYield = started;
+    let index = start;
+    for (; index < items.length; index++) {
+      if (index > start && now() - started > TIME_BUDGET_MS) break;
+      if (now() - lastYield > YIELD_AFTER_MS) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        lastYield = now();
+      }
+      const item = items[index];
+      try {
+        await Zotero.Items.loadDataTypes([item]);
+        const found = await this.searchItem(item, pattern, {
+          contextLength,
+          // Extracting a PDF takes seconds, so a library-wide search only
+          // reads text that Zotero already has.
+          indexedTextOnly: !itemKeys,
+          incomplete,
+        });
+        if (found.count > 0) {
+          results.push({
+            itemKey: item.key,
+            title: item.getDisplayTitle(),
+            itemType: item.itemType,
+            totalMatches: found.count,
+            matches: found.matches,
+            relevanceScore: found.count,
+          });
+        }
+      } catch (error) {
+        failedItems.push(item.key);
+        ztoolkit.log(
+          `[FulltextService] Error searching item ${item.key}: ${error}`,
+          "warn",
+        );
+      }
+    }
+
+    results.sort((a, b) => b.relevanceScore - a.relevanceScore);
+    const complete = index >= items.length;
+    return {
+      query,
+      totalResults: results.length,
+      results: results.slice(0, maxResults),
+      coverage: {
+        totalItems: items.length,
+        searchedFrom: Math.min(start, items.length),
+        searchedTo: index,
+        complete,
+        ...(!complete && {
+          nextStart: index,
+          message: `Time limit reached after ${index} of ${items.length} items. Repeat the search with start=${index} for the rest.`,
+        }),
+        ...(incomplete.length > 0 && {
+          incompleteAttachments: incomplete.length,
+          incompleteExamples: incomplete.slice(0, 10),
+        }),
+        ...(failedItems.length > 0 && { failedItems }),
+      },
+      searchOptions: options,
+      searchedAt: new Date().toISOString(),
+    };
+  }
+
+  private async searchItem(
+    item: any,
+    pattern: RegExp,
+    context: {
+      contextLength: number;
+      indexedTextOnly: boolean;
+      incomplete: Array<{ attachmentKey: string; reason: string }>;
+    },
+  ): Promise<{ count: number; matches: SearchMatch[] }> {
+    const matches: SearchMatch[] = [];
+    let count = 0;
+    const search = (
+      text: string,
+      source: Omit<SearchMatch, keyof TextMatch>,
+      pageStarts: number[] = [],
+    ) => {
+      const found = findMatches(
+        text,
+        pattern,
+        context.contextLength,
+        MAX_MATCHES_PER_ITEM - matches.length,
+      );
+      count += found.count;
+      for (const match of found.matches) {
+        matches.push({
+          ...source,
+          ...match,
+          ...(pageStarts.length > 0 && {
+            page: pageAt(pageStarts, match.position),
+          }),
+        });
+      }
+    };
+
+    const attachments: any[] = item.isAttachment()
+      ? [item]
+      : item.isNote()
+        ? []
+        : await loadItems(item.getAttachments());
+    const notes: any[] = item.isNote()
+      ? [item]
+      : item.isAttachment()
+        ? []
+        : await loadItems(item.getNotes());
+
+    const abstract = this.getItemAbstract(item);
+    if (abstract) search(abstract, { type: "abstract", filename: null });
+
+    for (const attachment of attachments) {
+      if (!attachment || !getAttachmentKind(attachment)) continue;
+      try {
+        const extracted = await extractAttachmentText(attachment, {
+          // Searching must never trigger OCR: it can be a paid service.
+          ocr: null,
+          indexedTextOnly: context.indexedTextOnly,
+        });
+        if (extracted.source === "zotero_cache_partial") {
+          context.incomplete.push({
+            attachmentKey: attachment.key,
+            reason: "partly_indexed",
+          });
+        }
+        search(
+          extracted.text,
+          {
+            type: "attachment",
+            filename: attachment.attachmentFilename || null,
+            attachmentKey: attachment.key,
+          },
+          extracted.pageStarts,
+        );
+      } catch (error) {
+        const reason =
+          error instanceof AttachmentTextError ? error.reason : "extraction_failed";
+        if (reason !== "no_text") {
+          context.incomplete.push({ attachmentKey: attachment.key, reason });
+        }
+      }
+    }
+
+    for (const note of notes) {
+      const html = note?.getNote?.();
+      if (!html) continue;
+      search(TextFormatter.htmlToText(html), {
+        type: "note",
+        filename: note.getNoteTitle() || null,
+        noteKey: note.key,
+      });
+    }
+    return { count, matches };
+  }
+}

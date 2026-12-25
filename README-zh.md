@@ -352,7 +352,7 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | `mode` | string | 内容处理模式 |
 
 #### `search_fulltext`
-在所有文档全文中搜索，返回上下文片段和相关性评分。
+在附件、笔记和摘要的正文中查找短语，返回匹配处的上下文。
 
 | 参数 | 类型 | 描述 |
 |---|---|---|
@@ -360,7 +360,11 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | `itemKeys` | string[] | 限定搜索范围 |
 | `mode` | string | 处理模式 |
 | `contextLength` | number | 匹配上下文长度 |
+| `maxResults` | number | 最大结果数 |
 | `caseSensitive` | boolean | 区分大小写 |
+| `start` | number | 继续搜索较大的文献库：`coverage.complete` 为 false 时传入 `coverage.nextStart` |
+
+跨行的短语，以及 PDF 提取后中文词语内部多出空格的情况，都能匹配。PDF 的匹配结果带有页码 `page`，可以作为 `get_content` 的 `pages` 读取该页。搜索整个文献库时读取的是 Zotero 已索引的文本，`coverage` 会说明哪些内容没有搜到；传入 `itemKeys` 时，还会搜索长 PDF 中 Zotero 没有索引的页。
 
 #### `search_collections`
 按名称搜索分类。参数：`q`（搜索词）、`limit`（最大结果数）。
@@ -439,7 +443,7 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 ### 四、全文数据库（1 个）
 
 #### `fulltext_database`
-访问缓存的全文内容数据库（只读）。
+访问缓存的全文内容数据库（只读）。其中保存的是建立语义索引时的文本；要搜索整个文献库，请使用 `search_fulltext`。
 
 | 参数 | 类型 | 描述 |
 |---|---|---|
