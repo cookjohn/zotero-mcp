@@ -15,6 +15,7 @@ import { bestHitPerItem, groupHitsByItem } from './similarResults';
 import { limitPdfText, PDF_LIMIT_PREF } from './fullTextLimit';
 import { TextFormatter } from '../textFormatter';
 import { PDFProcessor } from '../pdfProcessor';
+import { extractAttachmentText, getAttachmentKind } from '../attachmentText';
 import { extractPdfText, isNoTextLayerPdfError } from '../pdfTextExtraction';
 import { summarizeExtractionOutcomes, type AttachmentExtractionOutcome } from './extractionOutcome';
 
@@ -1222,6 +1223,19 @@ export class SemanticSearchService {
                 }
               } catch (e) {
                 ztoolkit.log(`[SemanticSearch] extractItemContent() plain text extraction failed: ${e}`, 'warn');
+              }
+            }
+
+            if (getAttachmentKind(attachment) === 'epub') {
+              try {
+                const { text } = await extractAttachmentText(attachment);
+                parts.push(limitPdfText(text, this.getMaxFullTextLength()));
+                fullTextCount++;
+                nonPdfTextCount++;
+                ztoolkit.log(`[SemanticSearch] extractItemContent() got EPUB text: ${text.length} chars`);
+              } catch (e) {
+                // Zotero has not indexed the EPUB yet; index the item without it
+                ztoolkit.log(`[SemanticSearch] extractItemContent() no EPUB text: ${e}`, 'warn');
               }
             }
 
