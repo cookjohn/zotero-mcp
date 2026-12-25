@@ -871,6 +871,10 @@ export class StreamableMCPServer {
               type: 'string',
               enum: ['zh', 'en', 'all'],
               description: 'Filter by language (default: all)'
+            },
+            rerank: {
+              type: 'boolean',
+              description: 'Reorder candidates with the rerank model configured in settings (default: the setting, off unless enabled). When applied, score is the rerank relevance and vectorScore the embedding similarity.'
             }
           },
           required: ['query']
@@ -2054,10 +2058,11 @@ export class StreamableMCPServer {
       const semanticService = getSemanticSearchService();
       await semanticService.initialize();
 
-      const results = await semanticService.search(args.query, {
+      const { results, rerank } = await semanticService.searchWithInfo(args.query, {
         topK: args.topK,
         minScore: args.minScore,
-        language: args.language
+        language: args.language,
+        rerank: args.rerank
       });
 
       const response = {
@@ -2068,6 +2073,7 @@ export class StreamableMCPServer {
           extractedAt: new Date().toISOString(),
           searchMode: 'semantic',
           resultCount: results.length,
+          ...(rerank && { rerank }),
           fallbackMode: semanticService.getIndexProgress().status === 'idle'
             ? (await semanticService.getStats()).serviceStatus.fallbackMode
             : false

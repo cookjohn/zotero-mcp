@@ -8,10 +8,11 @@
  * - Integration with existing Zotero services
  */
 
-import { getEmbeddingService, EmbeddingService, EmbeddingAPIError, EmbeddingErrorType } from './embeddingService';
-import { getVectorStore, VectorStore, SearchResult } from './vectorStore';
+import { getEmbeddingService, EmbeddingService, EmbeddingAPIError, type EmbeddingErrorType } from './embeddingService';
+import { getVectorStore, VectorStore, type SearchResult } from './vectorStore';
 import { getTextChunker, TextChunker } from './textChunker';
 import { bestHitPerItem, groupHitsByItem } from './similarResults';
+import { loadRerankConfig, rerankResults, type RerankInfo } from './rerank';
 import { limitPdfText, PDF_LIMIT_PREF } from './fullTextLimit';
 import { TextFormatter } from '../textFormatter';
 import { PDFProcessor } from '../pdfProcessor';
@@ -31,6 +32,7 @@ export interface SemanticSearchOptions {
   minScore?: number;          // Minimum similarity threshold
   language?: 'zh' | 'en' | 'all';  // Language filter
   itemKeys?: string[];        // Limit to specific items
+  rerank?: boolean;           // Override the reranking.enabled preference
 }
 
 export interface SemanticSearchResult {
@@ -40,7 +42,8 @@ export interface SemanticSearchResult {
   creators?: string;
   year?: number;
   itemType?: string;
-  score: number;
+  score: number;              // Rerank relevance if reranked, else embedding similarity
+  vectorScore?: number;       // Embedding similarity, set when reranked
   matchedChunks: Array<{
     chunkId: number;
     text: string;
@@ -215,6 +218,17 @@ export class SemanticSearchService {
     query: string,
     options: SemanticSearchOptions = {}
   ): Promise<SemanticSearchResult[]> {
+    return (await this.searchWithInfo(query, options)).results;
+  }
+
+  /**
+   * Semantic search that also reports whether reranking was applied
+   * (`rerank` is undefined when it was not requested)
+   */
+  async searchWithInfo(
+    query: string,
+    options: SemanticSearchOptions = {}
+  ): Promise<{ results: SemanticSearchResult[]; rerank?: RerankInfo }> {
     await this.initialize();
 
     const {
@@ -223,6 +237,11 @@ export class SemanticSearchService {
       language = 'all',
       itemKeys
     } = options;
+
+    const rerankConfig = loadRerankConfig((key) => Zotero.Prefs.get(key, true));
+    const useRerank = options.rerank ?? rerankConfig.enabled;
+    // Reranking picks topK from a wider set of vector search candidates
+    const poolSize = useRerank ? Math.max(topK, rerankConfig.candidates) : topK;
 
     const startTime = Date.now();
     ztoolkit.log(`[SemanticSearch] Searching: "${query.substring(0, 50)}..."`);
@@ -239,16 +258,16 @@ export class SemanticSearchService {
       const maxChunksPerItem = 3;
       ztoolkit.log(`[SemanticSearch] Step 2: Vector search (topK=${topK}, minScore=${minScore}, lang=${searchLanguage})...`);
       const hits = await this.vectorStore.search(queryEmbedding.embedding, {
-        topK: topK * maxChunksPerItem,
+        topK: poolSize * maxChunksPerItem,
         maxChunksPerItem,
         language: searchLanguage,
         itemKeys,
         minScore
       });
-      const itemGroups = groupHitsByItem(hits).slice(0, topK);
+      const itemGroups = groupHitsByItem(hits).slice(0, poolSize);
       ztoolkit.log(`[SemanticSearch] Step 3: Aggregated into ${itemGroups.length} unique items`);
 
-      const finalResults: SemanticSearchResult[] = itemGroups.map(g => ({
+      const candidates: SemanticSearchResult[] = itemGroups.map(g => ({
         itemKey: g.itemKey,
         title: '',
         score: g.maxScore,
@@ -260,12 +279,23 @@ export class SemanticSearchService {
       }));
 
       // 4. Fill in item metadata
-      await this.fillItemMetadata(finalResults);
+      await this.fillItemMetadata(candidates);
+
+      // 5. Optionally rerank; falls back to vector order on failure
+      let ranked = candidates;
+      let rerank: RerankInfo | undefined;
+      if (useRerank) {
+        ({ results: ranked, info: rerank } = await rerankResults(query, candidates, rerankConfig));
+        if (rerank.error) {
+          ztoolkit.log(`[SemanticSearch] Rerank not applied, keeping vector order: ${rerank.error}`, 'warn');
+        }
+      }
+      const finalResults = ranked.slice(0, topK);
 
       const searchTime = Date.now() - startTime;
       ztoolkit.log(`[SemanticSearch] Found ${finalResults.length} results in ${searchTime}ms`);
 
-      return finalResults;
+      return { results: finalResults, rerank };
 
     } catch (error) {
       ztoolkit.log(`[SemanticSearch] Search error: ${error}`, 'error');
