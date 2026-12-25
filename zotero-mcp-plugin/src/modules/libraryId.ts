@@ -26,3 +26,12 @@ export function isLibraryUnspecified(value: unknown): boolean {
     value === undefined || value === null || String(value).trim() === "" || Number(value) === 0
   );
 }
+
+/**
+ * Loads the items of a library. Zotero does this when a library is first
+ * selected in its window; before that, reading an item or the contents of a
+ * collection fails or returns nothing.
+ */
+export async function openLibrary(libraryID: number): Promise<void> {
+  await Zotero.Libraries.get(libraryID).waitForDataLoad("item");
+}

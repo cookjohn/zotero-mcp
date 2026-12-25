@@ -228,10 +228,10 @@ Find a phrase in the text of attachments, notes and abstracts, with the surround
 Phrases are found across line breaks, and across the spaces that PDF extraction leaves inside Chinese or Japanese words. PDF matches include the `page`, which `get_content` accepts as `pages`. A search of the whole library reads the text Zotero has indexed; `coverage` says what it could not search. Pass `itemKeys` to also search the pages of long PDFs that Zotero did not index.
 
 #### `search_collections`
-Search collections by name. Params: `q`, `limit`.
+Search collections of all levels by name. Params: `q` (required), `limit`, `offset`.
 
 #### `get_item_details`
-Get complete metadata for a single item. Params: `itemKey` (required), `mode`.
+Get the metadata of one item: fields, creators, tags, collections, attachments and the beginning of its notes. Params: `itemKey` (required), `mode`. `get_annotations` returns the notes in full.
 
 #### `get_item_abstract`
 Get item abstract/summary. Params: `itemKey` (required), `format` (json/text).
@@ -247,14 +247,16 @@ Attachments without readable text are listed in `metadata.skippedAttachments` wi
 
 ### 2. Collection Management (4 tools)
 
+Lists come as `results` with `pagination`. When it has a `nextOffset`, pass it as `offset` to continue.
+
 #### `get_collections`
-Get all collections. Params: `mode`, `limit`, `offset`.
+Get the top-level collections, the children of `parentCollection`, or with `recursive` the whole tree. Params: `parentCollection`, `recursive`, `mode`, `limit`, `offset`.
 
 #### `get_collection_details`
 Get details of a specific collection. Params: `collectionKey` (required).
 
 #### `get_collection_items`
-Get items in a collection. Params: `collectionKey` (required), `limit`, `offset`.
+List the items of a collection with title, creators, year, publication, DOI and tags. Params: `collectionKey` (required), `fields` (return these fields instead, such as `["abstractNote"]`), `limit`, `offset`.
 
 #### `get_subcollections`
 Get subcollections. Params: `collectionKey` (required), `limit`, `offset`, `recursive`.

@@ -10,14 +10,13 @@ import {
   colorName,
   fitEntries,
   parseColors,
-  parseCount,
   parseTypes,
   type AnnotationType,
   type SizedEntry,
 } from "./annotationQuery";
 import { loadItems } from "./attachmentText";
 import { MCPSettingsService } from "./mcpSettingsService";
-import { SearchArgumentError } from "./searchQuery";
+import { parseCount, SearchArgumentError } from "./searchQuery";
 import { TextFormatter } from "./textFormatter";
 import { normalizeStringList } from "./writeArguments";
 

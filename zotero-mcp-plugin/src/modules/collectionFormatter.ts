@@ -1,4 +1,4 @@
-import { formatItem, formatItems } from "./itemFormatter";
+import { formatItemListing } from "./itemFormatter";
 
 declare let Zotero: any;
 
@@ -144,7 +144,7 @@ export async function formatCollectionDetails(
   if (options.includeItems) {
     const limit = options.itemsLimit || childItemIDs.length;
     const items = Zotero.Items.get(childItemIDs.slice(0, limit));
-    response.items = await formatItems(items);
+    response.items = items.map(formatItemListing);
   }
 
   if (options.includeSubcollections) {
