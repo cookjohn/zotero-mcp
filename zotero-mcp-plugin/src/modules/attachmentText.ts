@@ -262,13 +262,7 @@ export async function extractAttachmentText(
       ztoolkit.log(`[AttachmentText] ${label}: ${warnings[0]}`, "warn");
       content = content.slice(0, MAX_HTML_CHARS);
     }
-    const settings = MCPSettingsService.getEffectiveSettings();
-    content = TextFormatter.htmlToText(content, {
-      preserveParagraphs: settings.preserveFormatting,
-      preserveHeadings: settings.preserveHeadings,
-      preserveLists: settings.preserveLists,
-      preserveEmphasis: settings.preserveEmphasis,
-    });
+    content = TextFormatter.htmlToText(content, MCPSettingsService.getTextOptions());
   }
 
   const text = content.trim();

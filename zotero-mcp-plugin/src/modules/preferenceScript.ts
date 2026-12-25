@@ -2,6 +2,8 @@ import { serverPreferences } from "./serverPreferences";
 import { config } from "../../package.json";
 import { getString } from "../utils/locale";
 import { ClientConfigGenerator } from "./clientConfigGenerator";
+import { DEFAULT_CONFIG, DEFAULT_RATE_LIMIT } from "./semantic/embeddingService";
+import { readNumber } from "./settingValue";
 import { DEFAULT_PDF_LIMIT, PDF_LIMIT_PREF, parsePdfLimit } from "./semantic/fullTextLimit";
 
 export async function registerPrefsScripts(_window: Window) {
@@ -54,18 +56,27 @@ function bindHtmlCheckbox(doc: Document, selector: string, prefKey: string) {
 }
 
 /**
- * Bind an HTML text/number input to a Zotero preference
+ * Bind a number input to a Zotero preference. Values outside the range of the
+ * input are pointed out and not saved.
  */
-function bindHtmlInput(doc: Document, selector: string, prefKey: string, isNumber = false) {
+function bindNumberInput(doc: Document, selector: string, prefKey: string) {
   const el = doc?.querySelector(selector) as HTMLInputElement;
   if (!el) return;
-  const val = Zotero.Prefs.get(prefKey, true);
-  if (val !== undefined && val !== null) el.value = String(val);
+  showValue(el, prefKey);
   el.addEventListener("change", () => {
-    const v = isNumber ? parseInt(el.value, 10) : el.value;
-    if (isNumber && isNaN(v as number)) return;
-    Zotero.Prefs.set(prefKey, v, true);
+    if (el.value.trim() === "" || !el.reportValidity()) {
+      showValue(el, prefKey);
+      return;
+    }
+    Zotero.Prefs.set(prefKey, parseInt(el.value, 10), true);
   });
+}
+
+/** Show the value of a preference in an input, or the default while it is unset */
+function showValue(input: HTMLInputElement | null, prefKey: string, defaultValue: unknown = "") {
+  if (!input) return;
+  const value = Zotero.Prefs.get(prefKey, true) ?? "";
+  input.value = String(value === "" ? defaultValue : value);
 }
 
 /**
@@ -137,7 +148,6 @@ function bindPrefEvents() {
 
   // Bind HTML toggle switches (these need manual pref sync since they're not XUL checkboxes)
   bindHtmlCheckbox(doc, `#zotero-prefpane-${config.addonRef}-mcp-server-allow-remote`, "extensions.zotero.zotero-mcp-plugin.mcp.server.allowRemote");
-  bindHtmlCheckbox(doc, `#zotero-prefpane-${config.addonRef}-include-metadata`, "extensions.zotero.zotero-mcp-plugin.ui.includeMetadata");
   bindHtmlCheckbox(doc, `#zotero-prefpane-${config.addonRef}-semantic-auto-update`, "extensions.zotero.zotero-mcp-plugin.semantic.autoUpdate");
   const pdfLimit = doc.querySelector<HTMLInputElement>("#semantic-pdf-limit");
   if (pdfLimit) {
@@ -159,15 +169,12 @@ function bindPrefEvents() {
   bindHtmlCheckbox(doc, `#zotero-prefpane-${config.addonRef}-custom-enable-compression`, "extensions.zotero.zotero-mcp-plugin.custom.enableCompression");
 
   // Bind HTML number/text inputs that need manual pref sync
-  bindHtmlInput(doc, `#zotero-prefpane-${config.addonRef}-max-tokens`, "extensions.zotero.zotero-mcp-plugin.ai.maxTokens", true);
+  bindNumberInput(doc, `#zotero-prefpane-${config.addonRef}-max-tokens`, "extensions.zotero.zotero-mcp-plugin.ai.maxTokens");
   bindHtmlSelect(doc, `#zotero-prefpane-${config.addonRef}-content-mode`, "extensions.zotero.zotero-mcp-plugin.content.mode");
-  bindHtmlInput(doc, `#zotero-prefpane-${config.addonRef}-custom-content-length`, "extensions.zotero.zotero-mcp-plugin.custom.maxContentLength", true);
-  bindHtmlInput(doc, `#zotero-prefpane-${config.addonRef}-custom-max-attachments`, "extensions.zotero.zotero-mcp-plugin.custom.maxAttachments", true);
-  bindHtmlInput(doc, `#zotero-prefpane-${config.addonRef}-custom-max-notes`, "extensions.zotero.zotero-mcp-plugin.custom.maxNotes", true);
-  bindHtmlInput(doc, `#zotero-prefpane-${config.addonRef}-custom-keyword-count`, "extensions.zotero.zotero-mcp-plugin.custom.keywordCount", true);
-  bindHtmlInput(doc, `#zotero-prefpane-${config.addonRef}-custom-truncate-length`, "extensions.zotero.zotero-mcp-plugin.custom.smartTruncateLength", true);
-  bindHtmlInput(doc, `#zotero-prefpane-${config.addonRef}-custom-search-limit`, "extensions.zotero.zotero-mcp-plugin.custom.searchItemLimit", true);
-  bindHtmlInput(doc, `#zotero-prefpane-${config.addonRef}-custom-max-annotations`, "extensions.zotero.zotero-mcp-plugin.custom.maxAnnotationsPerRequest", true);
+  bindNumberInput(doc, `#zotero-prefpane-${config.addonRef}-custom-content-length`, "extensions.zotero.zotero-mcp-plugin.custom.maxContentLength");
+  bindNumberInput(doc, `#zotero-prefpane-${config.addonRef}-custom-max-attachments`, "extensions.zotero.zotero-mcp-plugin.custom.maxAttachments");
+  bindNumberInput(doc, `#zotero-prefpane-${config.addonRef}-custom-max-notes`, "extensions.zotero.zotero-mcp-plugin.custom.maxNotes");
+  bindNumberInput(doc, `#zotero-prefpane-${config.addonRef}-custom-max-annotations`, "extensions.zotero.zotero-mcp-plugin.custom.maxAnnotationsPerRequest");
 
   // Client config generation
   const clientSelect = doc?.querySelector("#client-type-select") as XULMenuListElement;
@@ -207,54 +214,35 @@ function bindPrefEvents() {
 
       ztoolkit.log(`[PreferenceScript] Generated config for ${clientType}`);
     } catch (error) {
-      addon.data.prefs!.window.alert(`配置生成失败: ${error}`);
+      addon.data.prefs!.window.alert(
+        getString("pref-config-generate-failed", { args: { error: String(error) } }),
+      );
       ztoolkit.log(`[PreferenceScript] Config generation failed: ${error}`, "error");
     }
   });
 
-  copyConfigButton?.addEventListener("click", async () => {
-    try {
-      const success = await ClientConfigGenerator.copyToClipboard(currentConfig);
-      if (success) {
-        const originalText = copyConfigButton.textContent;
-        copyConfigButton.textContent = "已复制!";
-        copyConfigButton.style.backgroundColor = "var(--copy-ok-bg)";
-        copyConfigButton.style.color = "var(--tog-knob)";
-        setTimeout(() => {
-          copyConfigButton.textContent = originalText;
-          copyConfigButton.style.backgroundColor = "";
-          copyConfigButton.style.color = "";
-        }, 2000);
-      } else {
-        addon.data.prefs!.window.alert("自动复制失败，请手动复制配置内容");
+  const bindCopy = (button: HTMLButtonElement, text: () => string) => {
+    button?.addEventListener("click", async () => {
+      if (!(await ClientConfigGenerator.copyToClipboard(text()))) {
+        addon.data.prefs!.window.alert(getString("pref-copy-failed"));
+        return;
       }
-    } catch (error) {
-      addon.data.prefs!.window.alert(`复制失败: ${error}`);
-      ztoolkit.log(`[PreferenceScript] Copy failed: ${error}`, "error");
-    }
-  });
-
-  copyInstrButton?.addEventListener("click", async () => {
-    try {
-      const success = await ClientConfigGenerator.copyToClipboard(currentGuide);
-      if (success) {
-        const originalText = copyInstrButton.textContent;
-        copyInstrButton.textContent = "已复制!";
-        copyInstrButton.style.backgroundColor = "var(--copy-ok-bg)";
-        copyInstrButton.style.color = "var(--tog-knob)";
-        setTimeout(() => {
-          copyInstrButton.textContent = originalText;
-          copyInstrButton.style.backgroundColor = "";
-          copyInstrButton.style.color = "";
-        }, 2000);
-      } else {
-        addon.data.prefs!.window.alert("自动复制失败，请手动复制说明内容");
-      }
-    } catch (error) {
-      addon.data.prefs!.window.alert(`复制失败: ${error}`);
-      ztoolkit.log(`[PreferenceScript] Copy instructions failed: ${error}`, "error");
-    }
-  });
+      if (button.dataset.copied) return; // still showing the last confirmation
+      const originalText = button.textContent;
+      button.dataset.copied = "true";
+      button.textContent = getString("pref-copied");
+      button.style.backgroundColor = "var(--copy-ok-bg)";
+      button.style.color = "var(--tog-knob)";
+      setTimeout(() => {
+        delete button.dataset.copied;
+        button.textContent = originalText;
+        button.style.backgroundColor = "";
+        button.style.color = "";
+      }, 2000);
+    });
+  };
+  bindCopy(copyConfigButton, () => currentConfig);
+  bindCopy(copyInstrButton, () => currentGuide);
 
   // Auto-generate config when client type changes
   clientSelect?.addEventListener("command", () => {
@@ -401,11 +389,7 @@ function bindSemanticEnabledToggle(doc: Document) {
   }
 
   // Initialize state
-  const currentEnabled = Zotero.Prefs.get(PREF_SEMANTIC_ENABLED, true);
-  if (currentEnabled === undefined) {
-    Zotero.Prefs.set(PREF_SEMANTIC_ENABLED, false, true);
-  }
-  const isEnabled = currentEnabled !== false && currentEnabled !== undefined;
+  const isEnabled = Zotero.Prefs.get(PREF_SEMANTIC_ENABLED, true) !== false;
 
   checkbox.checked = isEnabled;
   updateSemanticUI(isEnabled);
@@ -503,17 +487,11 @@ function bindEmbeddingSettings(doc: Document) {
   }
 
   // Initialize input values from preferences
-  const initValue = (input: HTMLInputElement, prefKey: string, defaultValue: string) => {
-    if (input) {
-      const value = Zotero.Prefs.get(prefKey, true);
-      input.value = value ? String(value) : defaultValue;
-    }
-  };
-
-  initValue(apiBaseInput, "extensions.zotero.zotero-mcp-plugin.embedding.apiBase", "https://api.openai.com/v1");
-  initValue(apiKeyInput, "extensions.zotero.zotero-mcp-plugin.embedding.apiKey", "");
-  initValue(modelInput, "extensions.zotero.zotero-mcp-plugin.embedding.model", "text-embedding-3-small");
-  initValue(dimensionsInput, "extensions.zotero.zotero-mcp-plugin.embedding.dimensions", "512");
+  showValue(apiBaseInput, "extensions.zotero.zotero-mcp-plugin.embedding.apiBase", DEFAULT_CONFIG.apiBase);
+  showValue(apiKeyInput, "extensions.zotero.zotero-mcp-plugin.embedding.apiKey");
+  showValue(modelInput, "extensions.zotero.zotero-mcp-plugin.embedding.model", DEFAULT_CONFIG.model);
+  showValue(dimensionsInput, "extensions.zotero.zotero-mcp-plugin.embedding.dimensions");
+  showValue(timeoutInput, "extensions.zotero.zotero-mcp-plugin.embedding.timeoutSeconds", DEFAULT_CONFIG.timeout / 1000);
 
   // API endpoint preview
   const endpointPreview = doc?.querySelector("#embedding-api-endpoint-preview") as HTMLElement;
@@ -627,12 +605,17 @@ function bindEmbeddingSettings(doc: Document) {
   // Save preference on change
   const bindSave = (input: HTMLInputElement, prefKey: string, isNumber = false) => {
     input?.addEventListener("change", () => {
-      const value = isNumber ? parseInt(input.value, 10) : input.value;
-      Zotero.Prefs.set(prefKey, value, true);
+      const value = isNumber ? parseInt(input.value, 10) : input.value.trim();
+      if (value === "" || Number.isNaN(value)) {
+        Zotero.Prefs.clear(prefKey, true); // cleared: back to the default
+      } else {
+        Zotero.Prefs.set(prefKey, value, true);
+      }
       ztoolkit.log(`[PreferenceScript] Saved embedding pref: ${prefKey}`);
 
-      // Update embedding service config
+      // Update embedding service config, which stores the defaults
       updateEmbeddingServiceConfig();
+      if (!isNumber) showValue(input, prefKey);
     });
   };
 
@@ -643,7 +626,7 @@ function bindEmbeddingSettings(doc: Document) {
 
   // Model change handler - update dimensions visibility and clear detected dimensions
   modelInput?.addEventListener("change", async () => {
-    const model = modelInput.value;
+    const model = modelInput.value.trim();
     Zotero.Prefs.set("extensions.zotero.zotero-mcp-plugin.embedding.model", model, true);
     ztoolkit.log(`[PreferenceScript] Saved embedding pref: model = ${model}`);
 
@@ -676,8 +659,9 @@ function bindEmbeddingSettings(doc: Document) {
     // Update visibility
     updateDimensionsVisibility();
 
-    // Update embedding service config
+    // Update embedding service config, which stores the default
     updateEmbeddingServiceConfig();
+    if (!model) showValue(modelInput, "extensions.zotero.zotero-mcp-plugin.embedding.model");
   });
 
   // Test connection button
@@ -1005,9 +989,10 @@ function updateEmbeddingServiceConfig() {
     const { getEmbeddingService } = require("./semantic/embeddingService");
     const embeddingService = getEmbeddingService();
 
-    const apiBase = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.embedding.apiBase", true) || "";
+    // Unset fields show the defaults of the service, so they must also use them
+    const apiBase = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.embedding.apiBase", true) || DEFAULT_CONFIG.apiBase;
     const apiKey = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.embedding.apiKey", true) || "";
-    const model = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.embedding.model", true) || "";
+    const model = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.embedding.model", true) || DEFAULT_CONFIG.model;
     const dimensions = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.embedding.dimensions", true);
     const timeoutSeconds = getEmbeddingTimeoutSeconds();
 
@@ -1015,8 +1000,8 @@ function updateEmbeddingServiceConfig() {
       apiBase: apiBase as string,
       apiKey: apiKey as string,
       model: model as string,
-      dimensions: dimensions ? parseInt(String(dimensions), 10) : undefined,
-      ...(timeoutSeconds ? { timeout: timeoutSeconds * 1000 } : {})
+      dimensions: readNumber(dimensions, 0) || DEFAULT_CONFIG.dimensions,
+      timeout: timeoutSeconds ? timeoutSeconds * 1000 : DEFAULT_CONFIG.timeout
     });
 
     ztoolkit.log(`[PreferenceScript] Updated embedding service config`);
@@ -1173,31 +1158,24 @@ function bindApiUsageStats(doc: Document) {
   const resetButton = doc?.querySelector("#reset-api-usage-button") as HTMLButtonElement;
 
   // Initialize rate limit inputs from preferences
-  const initRateLimitValue = (input: HTMLInputElement, prefKey: string, defaultValue: string) => {
-    if (input) {
-      const value = Zotero.Prefs.get(prefKey, true);
-      input.value = value !== undefined && value !== null ? String(value) : defaultValue;
-    }
-  };
-
-  initRateLimitValue(rpmInput, "extensions.zotero.zotero-mcp-plugin.embedding.rpm", "60");
-  initRateLimitValue(tpmInput, "extensions.zotero.zotero-mcp-plugin.embedding.tpm", "150000");
-  initRateLimitValue(costInput, "extensions.zotero.zotero-mcp-plugin.embedding.costPer1M", "0.02");
+  showValue(rpmInput, "extensions.zotero.zotero-mcp-plugin.embedding.rpm", DEFAULT_RATE_LIMIT.rpm);
+  showValue(tpmInput, "extensions.zotero.zotero-mcp-plugin.embedding.tpm", DEFAULT_RATE_LIMIT.tpm);
+  showValue(costInput, "extensions.zotero.zotero-mcp-plugin.embedding.costPer1M", DEFAULT_RATE_LIMIT.costPer1MTokens);
 
   // Save rate limit on change
   const bindRateLimitSave = (input: HTMLInputElement, prefKey: string, isFloat = false) => {
     input?.addEventListener("change", () => {
-      let value: number;
-      if (isFloat) {
-        value = parseFloat(input.value) || 0;
+      const value = isFloat ? parseFloat(input.value) : parseInt(input.value, 10);
+      if (value >= 0) {
+        Zotero.Prefs.set(prefKey, isFloat ? String(value) : value, true);
       } else {
-        value = parseInt(input.value, 10) || 0;
+        Zotero.Prefs.clear(prefKey, true); // cleared: back to the default
       }
-      Zotero.Prefs.set(prefKey, isFloat ? String(value) : value, true);
       ztoolkit.log(`[PreferenceScript] Saved rate limit pref: ${prefKey} = ${value}`);
 
-      // Update embedding service rate limit config
+      // Update embedding service rate limit config, which stores the defaults
       updateEmbeddingServiceRateLimits();
+      showValue(input, prefKey);
     });
   };
 
@@ -1291,9 +1269,10 @@ function updateEmbeddingServiceRateLimits() {
     const costPer1M = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.embedding.costPer1M", true);
 
     embeddingService.setRateLimitConfig({
-      rpm: rpm ? parseInt(String(rpm), 10) : 60,
-      tpm: tpm ? parseInt(String(tpm), 10) : 150000,
-      costPer1MTokens: costPer1M ? parseFloat(String(costPer1M)) : 0.02
+      // 0 means unlimited
+      rpm: readNumber(rpm, DEFAULT_RATE_LIMIT.rpm),
+      tpm: readNumber(tpm, DEFAULT_RATE_LIMIT.tpm),
+      costPer1MTokens: readNumber(costPer1M, DEFAULT_RATE_LIMIT.costPer1MTokens)
     });
 
     ztoolkit.log(`[PreferenceScript] Updated embedding service rate limits`);

@@ -97,13 +97,7 @@ function typeOf(item: any): AnnotationType {
 }
 
 function noteText(note: any): string {
-  const settings = MCPSettingsService.getEffectiveSettings();
-  return TextFormatter.htmlToText(note.getNote() || "", {
-    preserveParagraphs: settings.preserveFormatting,
-    preserveHeadings: settings.preserveHeadings,
-    preserveLists: settings.preserveLists,
-    preserveEmphasis: settings.preserveEmphasis,
-  });
+  return TextFormatter.htmlToText(note.getNote() || "", MCPSettingsService.getTextOptions());
 }
 
 function tagsOf(item: any): string[] {
@@ -322,13 +316,12 @@ export class AnnotationService {
         ? candidates.length
         : limits.maxAnnotationsPerRequest);
     const page = candidates.slice(offset, offset + limit);
+    const budget = MCPSettingsService.getLimit("ai.maxTokens");
     const { entries, tokens } = fitEntries(await toEntries(page), {
       maxChars: options.named && !args.mode ? 0 : limits.maxContentLength,
       maxTokens:
         parseCount(args.maxTokens, "maxTokens") ??
-        (limits.enableCompression
-          ? Number(MCPSettingsService.get("ai.maxTokens"))
-          : UNBUDGETED_TOKENS),
+        (limits.enableCompression && budget > 0 ? budget : UNBUDGETED_TOKENS),
     });
 
     const total = candidates.length;

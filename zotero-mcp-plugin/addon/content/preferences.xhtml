@@ -12,13 +12,9 @@
     <preference id="extensions.zotero.zotero-mcp-plugin.custom.maxContentLength" name="extensions.zotero.zotero-mcp-plugin.custom.maxContentLength" type="int" />
     <preference id="extensions.zotero.zotero-mcp-plugin.custom.maxAttachments" name="extensions.zotero.zotero-mcp-plugin.custom.maxAttachments" type="int" />
     <preference id="extensions.zotero.zotero-mcp-plugin.custom.maxNotes" name="extensions.zotero.zotero-mcp-plugin.custom.maxNotes" type="int" />
-    <preference id="extensions.zotero.zotero-mcp-plugin.custom.keywordCount" name="extensions.zotero.zotero-mcp-plugin.custom.keywordCount" type="int" />
-    <preference id="extensions.zotero.zotero-mcp-plugin.custom.smartTruncateLength" name="extensions.zotero.zotero-mcp-plugin.custom.smartTruncateLength" type="int" />
-    <preference id="extensions.zotero.zotero-mcp-plugin.custom.searchItemLimit" name="extensions.zotero.zotero-mcp-plugin.custom.searchItemLimit" type="int" />
     <preference id="extensions.zotero.zotero-mcp-plugin.custom.maxAnnotationsPerRequest" name="extensions.zotero.zotero-mcp-plugin.custom.maxAnnotationsPerRequest" type="int" />
     <preference id="extensions.zotero.zotero-mcp-plugin.custom.includeWebpage" name="extensions.zotero.zotero-mcp-plugin.custom.includeWebpage" type="bool" />
     <preference id="extensions.zotero.zotero-mcp-plugin.custom.enableCompression" name="extensions.zotero.zotero-mcp-plugin.custom.enableCompression" type="bool" />
-    <preference id="extensions.zotero.zotero-mcp-plugin.ui.includeMetadata" name="extensions.zotero.zotero-mcp-plugin.ui.includeMetadata" type="bool" />
     <preference id="extensions.zotero.zotero-mcp-plugin.write.enabled" name="extensions.zotero.zotero-mcp-plugin.write.enabled" type="bool" />
     <!-- Embedding API settings -->
     <preference id="extensions.zotero.zotero-mcp-plugin.embedding.apiBase" name="extensions.zotero.zotero-mcp-plugin.embedding.apiBase" type="string" />
@@ -328,7 +324,6 @@
           <html:label class="zmp-fl" data-l10n-id="pref-max-tokens-label"></html:label>
           <html:input type="number" class="zmp-fi"
             id="zotero-prefpane-__addonRef__-max-tokens"
-            preference="extensions.zotero.zotero-mcp-plugin.ai.maxTokens"
             min="1000" max="100000"
           />
         </html:div>
@@ -360,7 +355,6 @@
               <html:label class="zmp-fl" data-l10n-id="pref-content-length-label"></html:label>
               <html:input type="number" class="zmp-fi"
                 id="zotero-prefpane-__addonRef__-custom-content-length"
-                preference="extensions.zotero.zotero-mcp-plugin.custom.maxContentLength"
                 min="100" max="50000"
               />
             </html:div>
@@ -368,7 +362,6 @@
               <html:label class="zmp-fl" data-l10n-id="pref-max-attachments-label"></html:label>
               <html:input type="number" class="zmp-fi"
                 id="zotero-prefpane-__addonRef__-custom-max-attachments"
-                preference="extensions.zotero.zotero-mcp-plugin.custom.maxAttachments"
                 min="1" max="50"
               />
             </html:div>
@@ -376,39 +369,13 @@
               <html:label class="zmp-fl" data-l10n-id="pref-max-notes-label"></html:label>
               <html:input type="number" class="zmp-fi"
                 id="zotero-prefpane-__addonRef__-custom-max-notes"
-                preference="extensions.zotero.zotero-mcp-plugin.custom.maxNotes"
                 min="1" max="100"
-              />
-            </html:div>
-            <html:div class="zmp-fg">
-              <html:label class="zmp-fl" data-l10n-id="pref-keyword-count-label"></html:label>
-              <html:input type="number" class="zmp-fi"
-                id="zotero-prefpane-__addonRef__-custom-keyword-count"
-                preference="extensions.zotero.zotero-mcp-plugin.custom.keywordCount"
-                min="1" max="20"
-              />
-            </html:div>
-            <html:div class="zmp-fg">
-              <html:label class="zmp-fl" data-l10n-id="pref-truncate-length-label"></html:label>
-              <html:input type="number" class="zmp-fi"
-                id="zotero-prefpane-__addonRef__-custom-truncate-length"
-                preference="extensions.zotero.zotero-mcp-plugin.custom.smartTruncateLength"
-                min="50" max="1000"
-              />
-            </html:div>
-            <html:div class="zmp-fg">
-              <html:label class="zmp-fl" data-l10n-id="pref-search-limit-label"></html:label>
-              <html:input type="number" class="zmp-fi"
-                id="zotero-prefpane-__addonRef__-custom-search-limit"
-                preference="extensions.zotero.zotero-mcp-plugin.custom.searchItemLimit"
-                min="10" max="1000"
               />
             </html:div>
             <html:div class="zmp-fg">
               <html:label class="zmp-fl" data-l10n-id="pref-max-annotations-label"></html:label>
               <html:input type="number" class="zmp-fi"
                 id="zotero-prefpane-__addonRef__-custom-max-annotations"
-                preference="extensions.zotero.zotero-mcp-plugin.custom.maxAnnotationsPerRequest"
                 min="10" max="200"
               />
             </html:div>
@@ -430,20 +397,6 @@
             </html:label>
           </html:div>
         </html:div>
-      </html:div>
-
-      <html:div class="zmp-sw" style="margin-bottom:0">
-        <html:div>
-          <html:div class="zmp-sw-text" data-l10n-id="pref-include-metadata-text"></html:div>
-          <html:div class="zmp-sw-sub" data-l10n-id="pref-include-metadata-sub"></html:div>
-        </html:div>
-        <html:label class="zmp-tog">
-          <html:input type="checkbox"
-            id="zotero-prefpane-__addonRef__-include-metadata"
-            preference="extensions.zotero.zotero-mcp-plugin.ui.includeMetadata"
-          />
-          <html:span class="zmp-tog-track"></html:span>
-        </html:label>
       </html:div>
     </html:div>
 
@@ -550,7 +503,6 @@
             <html:label class="zmp-fl" data-l10n-id="pref-embedding-api-base-label"></html:label>
             <html:input type="text" class="zmp-fi zmp-fi-l zmp-fi-mono"
               id="zotero-prefpane-__addonRef__-embedding-api-base"
-              preference="extensions.zotero.zotero-mcp-plugin.embedding.apiBase"
               placeholder="https://api.openai.com/v1"
             />
             <html:div class="zmp-fh" id="embedding-api-endpoint-preview" style="font-family: 'SF Mono', Consolas, monospace; word-break: break-all;"></html:div>
@@ -559,7 +511,6 @@
             <html:label class="zmp-fl" data-l10n-id="pref-embedding-api-key-label"></html:label>
             <html:input type="password" class="zmp-fi zmp-fi-l zmp-fi-mono"
               id="zotero-prefpane-__addonRef__-embedding-api-key"
-              preference="extensions.zotero.zotero-mcp-plugin.embedding.apiKey"
               placeholder="sk-..."
             />
           </html:div>
@@ -568,7 +519,6 @@
               <html:label class="zmp-fl" data-l10n-id="pref-embedding-model-label"></html:label>
               <html:input type="text" class="zmp-fi zmp-fi-mono"
                 id="zotero-prefpane-__addonRef__-embedding-model"
-                preference="extensions.zotero.zotero-mcp-plugin.embedding.model"
                 placeholder="text-embedding-3-small"
               />
             </html:div>
@@ -576,7 +526,6 @@
               <html:label class="zmp-fl" data-l10n-id="pref-embedding-dimensions-label"></html:label>
               <html:input type="number" class="zmp-fi zmp-fi-s"
                 id="zotero-prefpane-__addonRef__-embedding-dimensions"
-                preference="extensions.zotero.zotero-mcp-plugin.embedding.dimensions"
                 min="64" max="4096" placeholder="512"
               />
             </html:div>
@@ -585,7 +534,6 @@
             <html:label class="zmp-fl" data-l10n-id="pref-embedding-timeout-label"></html:label>
             <html:input type="number" class="zmp-fi zmp-fi-s"
               id="zotero-prefpane-__addonRef__-embedding-timeout"
-              preference="extensions.zotero.zotero-mcp-plugin.embedding.timeoutSeconds"
               min="5" max="600" placeholder="30"
             />
             <html:div class="zmp-fh" data-l10n-id="pref-embedding-timeout-hint"></html:div>
@@ -608,7 +556,6 @@
                   <html:label class="zmp-fl">RPM</html:label>
                   <html:input type="number" class="zmp-fi"
                     id="zotero-prefpane-__addonRef__-embedding-rpm"
-                    preference="extensions.zotero.zotero-mcp-plugin.embedding.rpm"
                     min="0" max="10000" placeholder="60"
                   />
                   <html:div class="zmp-fh" data-l10n-id="pref-rate-limit-zero-hint"></html:div>
@@ -617,7 +564,6 @@
                   <html:label class="zmp-fl">TPM</html:label>
                   <html:input type="number" class="zmp-fi"
                     id="zotero-prefpane-__addonRef__-embedding-tpm"
-                    preference="extensions.zotero.zotero-mcp-plugin.embedding.tpm"
                     min="0" max="10000000" placeholder="150000"
                   />
                 </html:div>
@@ -625,7 +571,6 @@
                   <html:label class="zmp-fl" data-l10n-id="pref-rate-limit-cost-label"></html:label>
                   <html:input type="text" class="zmp-fi"
                     id="zotero-prefpane-__addonRef__-embedding-cost"
-                    preference="extensions.zotero.zotero-mcp-plugin.embedding.costPer1M"
                     placeholder="0.02"
                   />
                 </html:div>

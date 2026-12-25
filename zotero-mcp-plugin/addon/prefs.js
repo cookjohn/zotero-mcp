@@ -1,5 +1,9 @@
 pref("mcp.server.enabled", true);
 pref("mcp.server.port", 23120);
+pref("mcp.server.allowRemote", false);
+pref("write.enabled", false);
+pref("semantic.enabled", true);
+pref("semantic.autoUpdate", false);
 pref("upload.maxBytes", 52428800);
 pref("semantic.maxFullTextLength", 50000);
 // Optional OCR for PDFs without a text layer (#136). Disabled by default;

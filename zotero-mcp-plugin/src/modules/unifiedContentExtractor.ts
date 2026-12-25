@@ -383,13 +383,7 @@ export class UnifiedContentExtractor {
   private readNote(note: any, window: TextWindowRequest, limits: Limits): any {
     const html = note?.isNote() ? note.getNote() : "";
     if (!html || !html.trim()) return null;
-    const settings = MCPSettingsService.getEffectiveSettings();
-    const text = TextFormatter.htmlToText(html, {
-      preserveParagraphs: settings.preserveFormatting,
-      preserveHeadings: settings.preserveHeadings,
-      preserveLists: settings.preserveLists,
-      preserveEmphasis: settings.preserveEmphasis,
-    });
+    const text = TextFormatter.htmlToText(html, MCPSettingsService.getTextOptions());
     const { content, totalLength, ...position } = selectTextWindow(
       text,
       [],
