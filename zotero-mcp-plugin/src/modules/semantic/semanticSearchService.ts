@@ -8,8 +8,8 @@
  * - Integration with existing Zotero services
  */
 
-import { getEmbeddingService, EmbeddingService, EmbeddingAPIError, EmbeddingErrorType } from './embeddingService';
-import { getVectorStore, VectorStore, SearchResult } from './vectorStore';
+import { getEmbeddingService, EmbeddingService, EmbeddingAPIError, type EmbeddingErrorType } from './embeddingService';
+import { getVectorStore, VectorStore, type SearchResult } from './vectorStore';
 import { getTextChunker, TextChunker } from './textChunker';
 import { bestHitPerItem, groupHitsByItem } from './similarResults';
 import { limitPdfText, PDF_LIMIT_PREF } from './fullTextLimit';
@@ -233,15 +233,15 @@ export class SemanticSearchService {
       const queryEmbedding = await this.embeddingService.embed(query, 'auto', true);
       ztoolkit.log(`[SemanticSearch] Query embedding: lang=${queryEmbedding.language}, dims=${queryEmbedding.dimensions}`);
 
-      // 2. Vector search - use detected language when language option is 'all' for better performance
-      // This significantly reduces search space (up to 50% reduction)
-      const searchLanguage = language === 'all' ? queryEmbedding.language : language;
+      // 2. Vector search. Documents in every language share one embedding space,
+      // so 'all' must not be narrowed to the query's language: that would hide
+      // English papers from Chinese queries and vice versa.
       const maxChunksPerItem = 3;
-      ztoolkit.log(`[SemanticSearch] Step 2: Vector search (topK=${topK}, minScore=${minScore}, lang=${searchLanguage})...`);
+      ztoolkit.log(`[SemanticSearch] Step 2: Vector search (topK=${topK}, minScore=${minScore}, lang=${language})...`);
       const hits = await this.vectorStore.search(queryEmbedding.embedding, {
         topK: topK * maxChunksPerItem,
         maxChunksPerItem,
-        language: searchLanguage,
+        language,
         itemKeys,
         minScore
       });
