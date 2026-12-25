@@ -4,7 +4,7 @@
  */
 
 import { PDFProcessor } from "./pdfProcessor";
-import { TextFormatter } from "./textFormatter";
+import { normalizePdfText } from "./pdfTextNormalizer";
 import { readZoteroCachedFulltext } from "./zoteroFulltextCache";
 import { choosePdfSource, type PdfTextSource } from "./pdfSourceSelection";
 import {
@@ -30,6 +30,8 @@ export interface PdfTextResult {
   text: string;
   source: PdfTextSource;
   warnings: string[];
+  /** Offset of each page in `text`; empty when the source has no page info. */
+  pageStarts: number[];
 }
 
 /** Structural view of PDFProcessor so callers and tests can supply a stub. */
@@ -81,7 +83,7 @@ async function ocrOrNoTextLayer(
   if (ocr && filePath) {
     try {
       const result = await ocr.recognize(attachment, filePath);
-      const text = TextFormatter.formatPDFText(result.text);
+      const { text } = normalizePdfText(result.text);
       if (text.trim()) {
         return {
           text,
@@ -90,6 +92,8 @@ async function ocrOrNoTextLayer(
             `Text obtained via OCR (${result.provider}, ${result.pages} page(s)${result.fromCache ? ", cached" : ""}).`,
             ...result.warnings,
           ],
+          // OCR providers join pages without a page separator.
+          pageStarts: [],
         };
       }
       ztoolkit.log(
@@ -189,7 +193,7 @@ export async function extractPdfText(
     );
   }
 
-  const text = TextFormatter.formatPDFText(decision.text);
+  const { text, pageStarts } = normalizePdfText(decision.text);
   if (!text.trim()) {
     return ocrOrNoTextLayer(attachment, attachmentLabel, filePath, ocr);
   }
@@ -198,5 +202,6 @@ export async function extractPdfText(
     text,
     source: decision.source,
     warnings: decision.warnings,
+    pageStarts,
   };
 }
