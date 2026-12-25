@@ -950,7 +950,8 @@ export async function handleSearchFulltext(
       itemKeys: query.get("itemKeys")?.split(",") || null,
       contextLength: parseInt(query.get("contextLength") || "200", 10),
       maxResults: Math.min(parseInt(query.get("maxResults") || "50", 10), 200),
-      caseSensitive: query.get("caseSensitive") === "true"
+      caseSensitive: query.get("caseSensitive") === "true",
+      start: Math.max(0, parseInt(query.get("start") || "0", 10) || 0)
     };
 
     const searchResult = await fulltextService.searchFulltext(q, options);

@@ -121,6 +121,7 @@ async function extractPdf(
   attachment: any,
   filePath: string | null,
   ocr: OcrLike | null | undefined,
+  indexedTextOnly: boolean,
 ): Promise<AttachmentText> {
   const stamp = filePath ? await fileStamp(filePath) : null;
   const key = `${attachment.libraryID}/${attachment.key}`;
@@ -134,20 +135,28 @@ async function extractPdf(
 
   const run = async (): Promise<AttachmentText> => {
     try {
-      const value = await extractPdfText(attachment, { filePath, ocr });
+      // Without a path, extractPdfText() can only return Zotero's own text.
+      const value = await extractPdfText(attachment, {
+        filePath: indexedTextOnly ? null : filePath,
+        ocr,
+      });
       if (stamp && value.source === "pdf_worker") remember(key, stamp, value);
       return value;
     } catch (error) {
       if (!(error instanceof PdfTextExtractionError)) throw error;
       throw new AttachmentTextError(
-        error.reason === "missing_source" ? "file_missing" : error.reason,
+        error.reason !== "missing_source"
+          ? error.reason
+          : filePath
+            ? "not_indexed"
+            : "file_missing",
         error.message,
       );
     }
   };
 
   // Callers with different OCR settings must not share a result.
-  const pendingKey = `${key}|${stamp}|${ocr === null ? "no-ocr" : "ocr"}`;
+  const pendingKey = `${key}|${stamp}|${ocr === null ? "no-ocr" : "ocr"}|${indexedTextOnly}`;
   const pending = pendingWork.get(pendingKey);
   if (pending) return pending;
   const task = run().finally(() => pendingWork.delete(pendingKey));
@@ -177,11 +186,13 @@ async function extractFromZoteroIndex(
 /**
  * @param options.ocr null disables the OCR fallback for this call; undefined
  *   uses the plugin's opt-in OCR setting.
+ * @param options.indexedTextOnly never start a PDF extraction; use the text
+ *   Zotero indexed or one extracted recently.
  * @throws AttachmentTextError when no text is available, with the reason
  */
 export async function extractAttachmentText(
   attachment: any,
-  options: { ocr?: OcrLike | null } = {},
+  options: { ocr?: OcrLike | null; indexedTextOnly?: boolean } = {},
 ): Promise<AttachmentText> {
   const kind = getAttachmentKind(attachment);
   const label = attachment?.attachmentFilename || attachment?.key;
@@ -193,7 +204,14 @@ export async function extractAttachmentText(
   }
 
   const filePath: string | null = attachment.getFilePath() || null;
-  if (kind === "pdf") return extractPdf(attachment, filePath, options.ocr);
+  if (kind === "pdf") {
+    return extractPdf(
+      attachment,
+      filePath,
+      options.ocr,
+      options.indexedTextOnly ?? false,
+    );
+  }
 
   if (kind === "epub") {
     return extractFromZoteroIndex(

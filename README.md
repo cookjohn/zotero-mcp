@@ -218,8 +218,11 @@ Search annotations by query, colors, or tags with intelligent ranking.
 - `q`, `itemKeys`, `types` (note/highlight/annotation/ink/text/image), `colors`, `tags`, `mode`, `limit`, `offset`
 
 #### `search_fulltext`
-Full-text search across all document content with context snippets.
-- `q` (required), `itemKeys`, `mode`, `contextLength`, `caseSensitive`
+Find a phrase in the text of attachments, notes and abstracts, with the surrounding context.
+- `q` (required), `itemKeys`, `mode`, `contextLength`, `maxResults`, `caseSensitive`
+- `start`: continue a search of a large library. When `coverage.complete` is false, pass `coverage.nextStart`.
+
+Phrases are found across line breaks, and across the spaces that PDF extraction leaves inside Chinese or Japanese words. PDF matches include the `page`, which `get_content` accepts as `pages`. A search of the whole library reads the text Zotero has indexed; `coverage` says what it could not search. Pass `itemKeys` to also search the pages of long PDFs that Zotero did not index.
 
 #### `search_collections`
 Search collections by name. Params: `q`, `limit`.
@@ -288,6 +291,8 @@ The plugin caches recognized text per attachment. Use *Clear OCR Cache* in setti
 #### `fulltext_database`
 Access cached full-text content database (read-only).
 - `action` (required: list/search/get/stats), `query`, `itemKeys`, `limit`
+
+It holds the text saved when semantic indexing ran. To search the whole library, use `search_fulltext`.
 
 ### 5. Write Operations (6 tools, can be disabled in preferences)
 

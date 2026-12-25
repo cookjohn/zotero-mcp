@@ -5,6 +5,7 @@
  * Stores embeddings as BLOBs and performs similarity search in memory.
  */
 
+import { buildSearchPattern, containsCjk, findMatches } from '../searchPattern';
 import { offerChunk } from './similarResults';
 
 declare let Zotero: any;
@@ -1016,11 +1017,21 @@ export class VectorStore {
 
     const { limit = 20, caseSensitive = false } = options;
 
-    // SQLite LIKE is case-insensitive by default for ASCII
-    const searchPattern = `%${searchTerm}%`;
+    const pattern = buildSearchPattern(searchTerm, caseSensitive);
+    // LIKE only narrows the candidates; `pattern` decides. Content indexed by
+    // older versions has spaces and line breaks inside CJK phrases, so compare
+    // CJK queries without any whitespace.
+    const ignoreWhitespace = containsCjk(searchTerm);
+    const term = ignoreWhitespace ? searchTerm.replace(/\s+/g, '') : searchTerm.trim();
+    const words = ignoreWhitespace ? [term] : term.split(/\s+/);
+    const column = ignoreWhitespace
+      ? `REPLACE(REPLACE(full_content, ' ', ''), char(10), '')`
+      : 'full_content';
+    const condition = words.map(() => `${column} LIKE ? ESCAPE '\\'`).join(' AND ');
+    const likeParams = words.map(word => `%${word.replace(/[\\%_]/g, '\\$&')}%`);
 
     // IMPORTANT: Single-line query to avoid Zotero queryAsync bug with multi-line SQL
-    const rows = await this.db.queryAsync(`SELECT item_key, full_content FROM content_cache WHERE full_content LIKE ? LIMIT ?`, [searchPattern, limit * 2]); // Fetch more to account for filtering
+    const rows = await this.db.queryAsync(`SELECT item_key, full_content FROM content_cache WHERE ${condition} LIMIT ?`, [...likeParams, Math.max(limit * 2, 200)]);
 
     if (!rows || rows.length === 0) return [];
 
@@ -1028,40 +1039,20 @@ export class VectorStore {
 
     for (const row of rows) {
       const content: string = row.full_content;
-      const searchStr = caseSensitive ? searchTerm : searchTerm.toLowerCase();
-      const contentToSearch = caseSensitive ? content : content.toLowerCase();
-
-      // Count matches
-      let matchCount = 0;
-      let pos = 0;
-      while ((pos = contentToSearch.indexOf(searchStr, pos)) !== -1) {
-        matchCount++;
-        pos += searchStr.length;
-      }
-
-      if (matchCount > 0) {
-        // Extract snippet around first match
-        const firstMatch = contentToSearch.indexOf(searchStr);
-        const snippetStart = Math.max(0, firstMatch - 100);
-        const snippetEnd = Math.min(content.length, firstMatch + searchTerm.length + 100);
-        let snippet = content.substring(snippetStart, snippetEnd);
-        if (snippetStart > 0) snippet = '...' + snippet;
-        if (snippetEnd < content.length) snippet = snippet + '...';
-
-        results.push({
-          itemKey: row.item_key,
-          snippet,
-          matchCount
-        });
-      }
-
-      if (results.length >= limit) break;
+      const { count, matches } = findMatches(content, pattern, 100, 1);
+      if (count === 0) continue;
+      const { context, position, match } = matches[0];
+      results.push({
+        itemKey: row.item_key,
+        snippet: `${position > 100 ? '...' : ''}${context}${position + match.length + 100 < content.length ? '...' : ''}`,
+        matchCount: count
+      });
     }
 
     // Sort by match count descending
     results.sort((a, b) => b.matchCount - a.matchCount);
 
-    return results;
+    return results.slice(0, limit);
   }
 
   /**
