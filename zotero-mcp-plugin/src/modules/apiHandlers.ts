@@ -17,6 +17,7 @@ import {
   commitNotifierQueue,
   createNotifierQueue,
   notifierSaveOptions,
+  revertOnError,
 } from "./deferredNotifierCommitter";
 
 declare let ztoolkit: ZToolkit;
@@ -1171,7 +1172,7 @@ export async function handleUpdateCollection(
       };
     }
 
-    if (body.name !== undefined) {
+    if (body.name != null) {
       if (body.name.trim().length === 0) {
         return {
           status: 400,
@@ -1180,52 +1181,53 @@ export async function handleUpdateCollection(
           body: JSON.stringify({ error: "Collection name cannot be empty" }),
         };
       }
-      collection.name = body.name.trim();
     }
 
-    if (body.parentCollection !== undefined) {
-      if (body.parentCollection === "") {
-        // Move to top level
-        (collection as any).parentKey = false;
-      } else {
-        if (body.parentCollection === collectionKey) {
-          return {
-            status: 400,
-            statusText: "Bad Request",
-            headers: { "Content-Type": "application/json; charset=utf-8" },
-            body: JSON.stringify({ error: "Cannot move a collection into itself" }),
-          };
-        }
-        const parent = await Zotero.Collections.getByLibraryAndKeyAsync(
-          libraryID,
-          body.parentCollection,
-        );
-        if (!parent) {
-          return {
-            status: 404,
-            statusText: "Not Found",
-            headers: { "Content-Type": "application/json; charset=utf-8" },
-            body: JSON.stringify({
-              error: `Parent collection ${body.parentCollection} not found in library ${libraryID}`,
-            }),
-          };
-        }
-        if (collection.hasDescendent("collection", parent.id)) {
-          return {
-            status: 400,
-            statusText: "Bad Request",
-            headers: { "Content-Type": "application/json; charset=utf-8" },
-            body: JSON.stringify({
-              error: "Cannot move a collection into one of its descendants",
-            }),
-          };
-        }
-        collection.parentKey = body.parentCollection;
+    if (body.parentCollection) {
+      if (body.parentCollection === collectionKey) {
+        return {
+          status: 400,
+          statusText: "Bad Request",
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+          body: JSON.stringify({ error: "Cannot move a collection into itself" }),
+        };
+      }
+      const parent = await Zotero.Collections.getByLibraryAndKeyAsync(
+        libraryID,
+        body.parentCollection,
+      );
+      if (!parent) {
+        return {
+          status: 404,
+          statusText: "Not Found",
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+          body: JSON.stringify({
+            error: `Parent collection ${body.parentCollection} not found in library ${libraryID}`,
+          }),
+        };
+      }
+      if (collection.hasDescendent("collection", parent.id)) {
+        return {
+          status: 400,
+          statusText: "Bad Request",
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+          body: JSON.stringify({
+            error: "Cannot move a collection into one of its descendants",
+          }),
+        };
       }
     }
 
+    // Nothing is set before every argument has been checked
     const notifierQueue = createNotifierQueue();
-    await collection.saveTx(notifierSaveOptions(notifierQueue));
+    await revertOnError(collection, async () => {
+      if (body.name != null) collection.name = body.name.trim();
+      if (body.parentCollection != null) {
+        // An empty key moves the collection to the top level
+        (collection as any).parentKey = body.parentCollection || false;
+      }
+      await collection.saveTx(notifierSaveOptions(notifierQueue));
+    });
     const notification = await commitNotifierQueue(notifierQueue, `update collection ${collectionKey}`);
     ztoolkit.log(`[ApiHandlers] Updated collection: ${collection.key} - ${collection.name}`);
 
@@ -1377,6 +1379,7 @@ export async function handleAddItemsToCollection(
     const added: string[] = [];
     const notFound: string[] = [];
     const alreadyInCollection: string[] = [];
+    const notTopLevel: string[] = [];
 
     for (const itemKey of body.itemKeys) {
       const item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey);
@@ -1388,18 +1391,28 @@ export async function handleAddItemsToCollection(
         alreadyInCollection.push(itemKey);
         continue;
       }
+      if (!item.isTopLevelItem()) {
+        // Zotero files only top-level items; one child fails the whole batch
+        notTopLevel.push(itemKey);
+        continue;
+      }
       added.push(itemKey);
     }
 
     let notificationStatus = "not-needed";
     if (added.length > 0) {
       const notifierQueue = createNotifierQueue();
-      const itemIDs = (await Promise.all(added.map(
+      const items = (await Promise.all(added.map(
         (key: string) => Zotero.Items.getByLibraryAndKeyAsync(libraryID, key),
-      ))).map((item) => (item as Zotero.Item).id);
-      await Zotero.DB.executeTransaction(async () => {
-        await collection.addItems(itemIDs, notifierSaveOptions(notifierQueue));
-      });
+      ))) as Zotero.Item[];
+      await revertOnError(items, () =>
+        Zotero.DB.executeTransaction(async () => {
+          await collection.addItems(
+            items.map((item) => item.id),
+            notifierSaveOptions(notifierQueue),
+          );
+        }),
+      );
       const notification = await commitNotifierQueue(notifierQueue, `add items to collection ${collectionKey}`);
       notificationStatus = notification.status;
     }
@@ -1413,12 +1426,18 @@ export async function handleAddItemsToCollection(
       statusText: "OK",
       headers: { "Content-Type": "application/json; charset=utf-8" },
       body: JSON.stringify({
-        success: true,
+        success: added.length + alreadyInCollection.length > 0,
         notificationStatus,
         collectionKey,
         added,
         notFound,
         alreadyInCollection,
+        ...(notTopLevel.length > 0
+          ? {
+              notTopLevel,
+              hint: "Attachments and notes that belong to an item cannot be filed on their own; add the parent item instead",
+            }
+          : {}),
       }),
     };
   } catch (e) {
