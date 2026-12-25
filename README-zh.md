@@ -372,16 +372,20 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 获取条目的摘要/简介。参数：`itemKey`（必需）、`format`（json/text）。
 
 #### `get_content`
-统一内容提取工具：从条目或附件中获取 PDF 全文、笔记、摘要、网页快照等。
+读取 PDF、EPUB、网页快照、文本文件、笔记和摘要的文本。
 
 | 参数 | 类型 | 描述 |
 |---|---|---|
 | `itemKey` | string | 条目 Key（获取该条目下所有内容） |
 | `attachmentKey` | string | 附件 Key（获取特定附件内容） |
-| `mode` | string | minimal(500字符)/preview(1.5K)/standard(3K)/complete(无限制) |
+| `mode` | string | 每段文本从开头返回多少：minimal(500字符)/preview(1.5K)/standard(3K)/complete(全文，超过 30 万字符时分段返回) |
+| `offset` | number | 从第几个字符开始读；续读时传入上次返回的 `nextOffset` |
+| `limit` | number | 本次每段文本最多返回多少字符，优先于 `mode` |
+| `pages` | string | 只读指定的 PDF 页，如 `"5"` 或 `"3-7"`，按文件页序计数 |
 | `include` | object | 控制包含哪些内容：pdf/attachments/notes/abstract/webpage |
-| `contentControl` | object | 高级内容控制（preserveOriginal/allowExtended/maxContentLength 等） |
 | `format` | string | 输出格式：json（结构化）或 text（纯文本） |
+
+读不到文本的附件会列在 `metadata.skippedAttachments` 中并注明原因。EPUB 需要先由 Zotero 建立全文索引。
 
 ### 二、分类管理（4 个）
 

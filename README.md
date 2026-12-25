@@ -231,8 +231,13 @@ Get complete metadata for a single item. Params: `itemKey` (required), `mode`.
 Get item abstract/summary. Params: `itemKey` (required), `format` (json/text).
 
 #### `get_content`
-Unified content extraction: PDF full-text, notes, abstracts, webpage snapshots from items or specific attachments.
-- `itemKey`, `attachmentKey`, `mode`, `include` (pdf/attachments/notes/abstract/webpage), `contentControl`, `format` (json/text)
+Read the text of PDFs, EPUBs, webpage snapshots, text files, notes and abstracts.
+- `itemKey` or `attachmentKey` (one is required), `include` (pdf/attachments/notes/abstract/webpage), `format` (json/text)
+- `mode`: how much to return per text, from its beginning: minimal (500 characters), preview (1.5K), standard (3K), complete (everything; texts over 300K characters are continued)
+- `offset`, `limit`: read a long text in parts. Pass the returned `nextOffset` as `offset` to continue.
+- `pages`: read specific PDF pages, such as `"5"` or `"3-7"`. Pages count from the start of the file.
+
+Attachments without readable text are listed in `metadata.skippedAttachments` with the reason. EPUBs need to be indexed by Zotero first.
 
 ### 2. Collection Management (4 tools)
 
