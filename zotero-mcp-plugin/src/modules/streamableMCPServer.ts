@@ -18,6 +18,7 @@ import {
   handleRemoveItemsFromCollection,
 } from './apiHandlers';
 import { UnifiedContentExtractor } from './unifiedContentExtractor';
+import { serializeToolResult } from './toolResult';
 import { SmartAnnotationExtractor } from './smartAnnotationExtractor';
 import { MCPSettingsService } from './mcpSettingsService';
 import { getSemanticSearchService, SemanticSearchService } from './semantic';
@@ -1628,14 +1629,11 @@ export class StreamableMCPServer {
       }
 
       // Wrap result in MCP content format with proper text type.
-      // Keep large results compact: the HTTP layer writes the body in a
-      // single synchronous call, so avoid inflating multi-MB payloads.
-      const compactJson = JSON.stringify(result);
       return this.createResponse(request.id ?? null, {
         content: [
           {
             type: "text",
-            text: compactJson.length > 100000 ? compactJson : JSON.stringify(result, null, 2)
+            text: serializeToolResult(result)
           }
         ]
       });
@@ -1805,7 +1803,7 @@ export class StreamableMCPServer {
       if (format === 'text' && itemKey) {
         return extractor.convertToText(result);
       } else if (format === 'text' && attachmentKey) {
-        return result.content || '';
+        return result?.content || '';
       }
       
       return result;
@@ -3333,157 +3331,6 @@ export class StreamableMCPServer {
     for (const job of finished.slice(0, finished.length - 20)) {
       StreamableMCPServer.identifierJobs.delete(job.id);
     }
-  }
-
-  /**
-   * Format tool result for MCP response with intelligent content type detection
-   */
-  private formatToolResult(result: any, toolName: string, args: any): any {
-    // Check if client explicitly requested text format
-    const requestedTextFormat = args?.format === 'text';
-    
-    // If result is already a string (text format), wrap it in MCP content format
-    if (typeof result === 'string') {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: result,
-          },
-        ],
-        isError: false,
-      };
-    }
-    
-    // For structured data, provide both JSON and formatted options
-    if (typeof result === 'object' && result !== null) {
-      // If explicitly requested text format, convert to readable text
-      if (requestedTextFormat) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: this.formatObjectAsText(result, toolName),
-            },
-          ],
-          isError: false,
-        };
-      }
-      
-      // Default: provide structured JSON with formatted preview
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify(result, null, 2),
-          },
-        ],
-        isError: false,
-        // Include raw structured data for programmatic access
-        _structuredData: result,
-        _contentType: 'application/json'
-      };
-    }
-    
-    // Fallback for other types
-    return {
-      content: [
-        {
-          type: 'text',
-          text: String(result),
-        },
-      ],
-      isError: false,
-    };
-  }
-
-  /**
-   * Format object as human-readable text based on tool type
-   */
-  private formatObjectAsText(obj: any, toolName: string): string {
-    switch (toolName) {
-      case 'get_content':
-        return this.formatContentAsText(obj);
-      case 'search_library':
-        return this.formatSearchResultsAsText(obj);
-      case 'get_annotations':
-        return this.formatAnnotationsAsText(obj);
-      default:
-        return JSON.stringify(obj, null, 2);
-    }
-  }
-
-  private formatContentAsText(contentResult: any): string {
-    const parts = [];
-    
-    if (contentResult.title) {
-      parts.push(`TITLE: ${contentResult.title}\n`);
-    }
-    
-    if (contentResult.content) {
-      if (contentResult.content.abstract) {
-        parts.push(`ABSTRACT:\n${contentResult.content.abstract.content}\n`);
-      }
-      
-      if (contentResult.content.attachments) {
-        for (const att of contentResult.content.attachments) {
-          parts.push(`ATTACHMENT (${att.filename || att.type}):\n${att.content}\n`);
-        }
-      }
-      
-      if (contentResult.content.notes) {
-        for (const note of contentResult.content.notes) {
-          parts.push(`NOTE (${note.title}):\n${note.content}\n`);
-        }
-      }
-    }
-    
-    return parts.join('\n---\n\n');
-  }
-
-  private formatSearchResultsAsText(searchResult: any): string {
-    if (!searchResult.results || !Array.isArray(searchResult.results)) {
-      return JSON.stringify(searchResult, null, 2);
-    }
-    
-    const parts = [`SEARCH RESULTS (${searchResult.results.length} items):\n`];
-    
-    searchResult.results.forEach((item: any, index: number) => {
-      parts.push(`${index + 1}. ${item.title || 'Untitled'}`);
-      if (item.creators && item.creators.length > 0) {
-        parts.push(`   Authors: ${item.creators.map((c: any) => c.name || `${c.firstName} ${c.lastName}`).join(', ')}`);
-      }
-      if (item.date) {
-        parts.push(`   Date: ${item.date}`);
-      }
-      if (item.itemKey) {
-        parts.push(`   Key: ${item.itemKey}`);
-      }
-      parts.push('');
-    });
-    
-    return parts.join('\n');
-  }
-
-  private formatAnnotationsAsText(annotationResult: any): string {
-    if (!annotationResult.data || !Array.isArray(annotationResult.data)) {
-      return JSON.stringify(annotationResult, null, 2);
-    }
-    
-    const parts = [`ANNOTATIONS (${annotationResult.data.length} items):\n`];
-    
-    annotationResult.data.forEach((ann: any, index: number) => {
-      parts.push(`${index + 1}. [${ann.type.toUpperCase()}] ${ann.content}`);
-      if (ann.page) {
-        parts.push(`   Page: ${ann.page}`);
-      }
-      if (ann.dateModified) {
-        parts.push(`   Modified: ${ann.dateModified}`);
-      }
-      parts.push('');
-    });
-    
-    return parts.join('\n');
   }
 
   private createResponse(id: string | number | null, result: any): MCPResponse {

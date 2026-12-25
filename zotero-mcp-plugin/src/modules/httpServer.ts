@@ -19,6 +19,7 @@ import {
   getByteLength,
   type ByteReader,
 } from "./httpRequestReader";
+import { writeHttpResponse } from "./httpResponseWriter";
 
 declare let ztoolkit: ZToolkit;
 
@@ -328,6 +329,7 @@ export class HttpServer {
       this.activeTransports.add(transport);
 
       const started = Date.now();
+      let responseStarted = false;
       this.traffic.connections++;
 
       try {
@@ -686,26 +688,17 @@ export class HttpServer {
             ztoolkit.log(`[HttpServer] ${method} ${path} -> ${result.status} (${totalBytesRead} bytes in, ${byteLength} bytes out, ${Date.now() - started} ms)`);
           }
 
-          // Write headers (ASCII only, so length is safe)
-          output.write(finalHeaders, finalHeaders.length);
-
-          // Write body using converter stream for proper UTF-8 encoding
-          if (byteLength > 0) {
-            writeStringToStream(output, body);
-          }
-
-          // Ensure data is flushed
-          try {
-            output.flush();
-          } catch (flushError) {
-            // Some streams don't support flush, ignore
-          }
+          responseStarted = true;
+          await writeHttpResponse(output, finalHeaders, body, transport);
         } catch (e) {
           const error = e instanceof Error ? e : new Error(String(e));
           ztoolkit.log(
             `[HttpServer] Error in request handling: ${error.message}`,
             "error",
           );
+          // The status line is already on the wire (client went away or
+          // stalled); a second response would only corrupt the stream.
+          if (responseStarted) return;
           const errorBody = JSON.stringify({ error: error.message });
           // Use getByteLength for accurate Content-Length with non-ASCII characters
           const errorByteLength = getByteLength(errorBody);
