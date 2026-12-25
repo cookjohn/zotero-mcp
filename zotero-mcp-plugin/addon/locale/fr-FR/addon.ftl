@@ -391,3 +391,4 @@ semantic-untitled = Sans titre
 semantic-table-error = Échec de l’initialisation du tableau : { $error }
 semantic-disabled = La recherche sémantique est désactivée dans les préférences du module.
 menu-find-similar = Trouver des documents similaires
+server-start-failed = Impossible de demarrer le serveur MCP sur le port { $port }. Le port est-il deja utilise ?

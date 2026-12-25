@@ -391,3 +391,4 @@ semantic-untitled = 無題
 semantic-table-error = テーブルの初期化エラー：{ $error }
 semantic-disabled = セマンティック検索はプラグインの設定で無効になっています。
 menu-find-similar = 類似文献を検索
+server-start-failed = ポート { $port } で MCP サーバーを起動できませんでした。ポートが使用中でないか確認してください。

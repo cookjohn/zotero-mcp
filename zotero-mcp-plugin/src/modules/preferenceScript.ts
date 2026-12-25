@@ -1,3 +1,4 @@
+import { serverPreferences } from "./serverPreferences";
 import { config } from "../../package.json";
 import { getString } from "../utils/locale";
 import { ClientConfigGenerator } from "./clientConfigGenerator";
@@ -104,28 +105,6 @@ function bindPrefEvents() {
 
       // Update cascade visibility
       updateServerDependentUI(doc, checked);
-
-      // Directly control server
-      try {
-        const httpServer = addon.data.httpServer;
-        if (httpServer) {
-          if (checked) {
-            if (!httpServer.isServerRunning()) {
-              const portPref = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.mcp.server.port", true);
-              const port = typeof portPref === 'number' ? portPref : 23120;
-              httpServer.start(port);
-              ztoolkit.log(`[PreferenceScript] Server started on port ${port}`);
-            }
-          } else {
-            if (httpServer.isServerRunning()) {
-              httpServer.stop();
-              ztoolkit.log(`[PreferenceScript] Server stopped`);
-            }
-          }
-        }
-      } catch (error) {
-        ztoolkit.log(`[PreferenceScript] Error controlling server: ${error}`, 'error');
-      }
     });
 
     // Initialize cascade visibility
@@ -139,8 +118,7 @@ function bindPrefEvents() {
 
   // Initialize port value from pref
   if (portInput) {
-    const savedPort = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.mcp.server.port", true);
-    if (savedPort) portInput.value = String(savedPort);
+    portInput.value = String(serverPreferences.getPort());
   }
 
   portInput?.addEventListener("change", () => {
@@ -150,8 +128,7 @@ function bindPrefEvents() {
         addon.data.prefs!.window.alert(
           getString("pref-server-port-invalid" as any),
         );
-        const originalPort = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.mcp.server.port", true) || 23120;
-        portInput.value = originalPort.toString();
+        portInput.value = String(serverPreferences.getPort());
       } else {
         Zotero.Prefs.set("extensions.zotero.zotero-mcp-plugin.mcp.server.port", port, true);
       }

@@ -2,6 +2,7 @@ import { StreamableMCPServer } from "./streamableMCPServer";
 import { serverPreferences } from "./serverPreferences";
 import { testMCPIntegration } from "./mcpTest";
 import { requestsEventStream } from "./mcpTransport";
+import { isForeignOrigin } from "./requestOrigin";
 import {
   UPLOAD_HEADER_ALLOWANCE,
   UPLOAD_MAX_WAIT_ATTEMPTS,
@@ -92,7 +93,15 @@ export class HttpServer {
       const loopbackOnly = !serverPreferences.isRemoteAccessAllowed();
       Zotero.debug(`[HttpServer] Binding to ${loopbackOnly ? '127.0.0.1' : '0.0.0.0'}:${port}`);
       this.serverSocket.init(port, loopbackOnly, -1);
-      this.serverSocket.asyncListen(this.listener);
+      const socket = this.serverSocket;
+      socket.asyncListen({
+        onSocketAccepted: this.listener.onSocketAccepted,
+        onStopListening: (_socket: any, status: any) => {
+          ztoolkit.log(`[HttpServer] onStopListening called, status: ${status}`);
+          // Arrives late for a socket that a restart has already replaced
+          if (this.serverSocket === socket) this.isRunning = false;
+        },
+      });
       this.isRunning = true;
 
       Zotero.debug(
@@ -402,7 +411,7 @@ export class HttpServer {
         // A body that never reached Content-Length must not be handed to the
         // parser: that yields a misleading "Parse error" for what is actually
         // a truncated read. Fail loudly instead.
-        if (!read.complete && read.incompleteReason === "body-truncated") {
+        if (!read.complete && (read.incompleteReason === "body-truncated" || read.incompleteReason === "body-malformed")) {
           const bodyBytes = read.bodyBytesRead;
           ztoolkit.log(
             `[HttpServer] Request body incomplete (${bodyBytes}/${contentLength} bytes) - returning 400 rather than parsing a truncated body`,
@@ -410,7 +419,7 @@ export class HttpServer {
           );
           try {
             const truncatedBody = JSON.stringify({
-              error: "Incomplete request body",
+              error: read.incompleteReason === "body-malformed" ? "Malformed chunked request body" : "Incomplete request body",
               expected: contentLength,
               received: bodyBytes,
             });
@@ -548,7 +557,15 @@ export class HttpServer {
 
           let result;
 
-          if (path === "/mcp") {
+          if (isForeignOrigin(headerText)) {
+            // A page the user happens to visit must not drive the library.
+            result = {
+              status: 403,
+              statusText: "Forbidden",
+              headers: { "Content-Type": "application/json; charset=utf-8" },
+              body: JSON.stringify({ error: "Requests from web pages are refused (Origin header)" }),
+            };
+          } else if (path === "/mcp") {
             if (method === "POST") {
               // Handle MCP requests via streamable HTTP
               if (this.mcpServer) {
@@ -772,10 +789,6 @@ export class HttpServer {
           );
         }
       }
-    },
-    onStopListening: (socket: any, status: any) => {
-      ztoolkit.log(`[HttpServer] onStopListening called, status: ${status}`);
-      this.isRunning = false;
     },
   };
 

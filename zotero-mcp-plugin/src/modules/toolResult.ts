@@ -15,3 +15,14 @@ export function serializeToolResult(result: unknown): string {
     ? compact
     : JSON.stringify(result, null, 2);
 }
+
+/**
+ * Whether a returned value reports a failure. Tools signal most failures by
+ * returning `{ error }` or `{ success: false }` rather than by throwing;
+ * without `isError` in the MCP result, clients show those as successes.
+ */
+export function isFailedResult(result: unknown): boolean {
+  if (typeof result !== "object" || result === null) return false;
+  const { success, error } = result as { success?: unknown; error?: unknown };
+  return success === false || (success === undefined && Boolean(error));
+}
