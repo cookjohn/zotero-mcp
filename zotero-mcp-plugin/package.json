@@ -35,6 +35,7 @@
     "update-deps": "npm update --save"
   },
   "dependencies": {
+    "marked": "^18.4.4",
     "zotero-plugin-toolkit": "^5.1.2"
   },
   "devDependencies": {

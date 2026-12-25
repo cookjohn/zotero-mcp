@@ -39,6 +39,7 @@ import {
   normalizeTags,
   toNativePath,
 } from './writeArguments';
+import { markdownToNoteHtml } from './noteMarkdown';
 import { CitationExportService } from './citationExportService';
 
 export interface MCPRequest {
@@ -2281,81 +2282,6 @@ export class StreamableMCPServer {
   }
 
   /**
-   * Convert Markdown content to HTML suitable for Zotero notes.
-   * Auto-detects if content is already HTML and skips conversion.
-   */
-  private markdownToNoteHtml(markdown: string): string {
-    if (!markdown || typeof markdown !== 'string') return '';
-
-    // Detect if content is already HTML
-    const trimmed = markdown.trim();
-    if (trimmed.startsWith('<') && /<\/.+>/.test(trimmed)) {
-      return markdown;
-    }
-
-    let html = markdown;
-
-    // Escape HTML entities
-    html = html.replace(/&/g, '&amp;')
-               .replace(/</g, '&lt;')
-               .replace(/>/g, '&gt;');
-
-    // Headings (process longest first)
-    html = html.replace(/^######\s+(.+)$/gm, '<h6>$1</h6>');
-    html = html.replace(/^#####\s+(.+)$/gm, '<h5>$1</h5>');
-    html = html.replace(/^####\s+(.+)$/gm, '<h4>$1</h4>');
-    html = html.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>');
-    html = html.replace(/^##\s+(.+)$/gm, '<h2>$1</h2>');
-    html = html.replace(/^#\s+(.+)$/gm, '<h1>$1</h1>');
-
-    // Bold + italic, bold, italic
-    html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
-    html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
-
-    // Inline code
-    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-
-    // Links
-    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
-
-    // Horizontal rules
-    html = html.replace(/^---+$/gm, '<hr/>');
-
-    // Unordered lists (block)
-    html = html.replace(/(?:^[-*+]\s+.+$\n?)+/gm, (match) => {
-      const items = match.trim().split('\n').map((line: string) => {
-        const content = line.replace(/^[-*+]\s+/, '');
-        return `<li>${content}</li>`;
-      }).join('');
-      return `<ul>${items}</ul>\n`;
-    });
-
-    // Ordered lists (block)
-    html = html.replace(/(?:^\d+\.\s+.+$\n?)+/gm, (match) => {
-      const items = match.trim().split('\n').map((line: string) => {
-        const content = line.replace(/^\d+\.\s+/, '');
-        return `<li>${content}</li>`;
-      }).join('');
-      return `<ol>${items}</ol>\n`;
-    });
-
-    // Paragraphs: split by double newline, wrap plain text blocks in <p>
-    const blocks = html.split(/\n\n+/);
-    html = blocks.map((block: string) => {
-      block = block.trim();
-      if (!block) return '';
-      if (/^<(h[1-6]|ul|ol|li|blockquote|hr|div|p|pre|table)/i.test(block)) {
-        return block;
-      }
-      block = block.replace(/\n/g, '<br/>');
-      return `<p>${block}</p>`;
-    }).filter(Boolean).join('\n');
-
-    return html;
-  }
-
-  /**
    * Handle write_note tool calls: create, update, append notes
    */
   private async callWriteNote(args: any): Promise<any> {
@@ -2366,7 +2292,7 @@ export class StreamableMCPServer {
         throw new Error('content must be a string');
       }
       const tags = normalizeTags(args.tags);
-      const htmlContent = this.markdownToNoteHtml(content);
+      const htmlContent = markdownToNoteHtml(content);
 
       switch (action) {
         case 'create': {
