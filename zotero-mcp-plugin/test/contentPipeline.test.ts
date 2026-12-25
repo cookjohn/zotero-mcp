@@ -3,6 +3,7 @@ declare const IOUtils: any;
 declare const PathUtils: any;
 
 import { loadFullyIndexedIDs } from "../src/modules/pdfTextExtraction";
+import { SemanticSearchService } from "../src/modules/semantic/semanticSearchService";
 
 const PAGES = 130; // More than the 100 pages Zotero indexes by default
 const LINES = 45;
@@ -159,6 +160,31 @@ describe("content retrieval over HTTP", function () {
       expect(complete.has(id)).to.equal(await fulltext.isFullyIndexed(Zotero.Items.get(id)));
     }
     expect(states).to.deep.equal({ [pdfKey]: false, [textKey]: true });
+  });
+
+  it("includes EPUB text in the content for the semantic index", async function () {
+    (globalThis as any).ztoolkit ??= { log: () => undefined };
+    const book = new Zotero.Item("book");
+    book.setField("title", "A book");
+    await book.saveTx();
+    const epub: any = new Zotero.Item("attachment");
+    epub.parentID = book.id;
+    epub.attachmentLinkMode = Zotero.Attachments.LINK_MODE_IMPORTED_FILE;
+    epub.attachmentContentType = "application/epub+zip";
+    epub.attachmentPath = "storage:book.epub";
+    await epub.saveTx();
+    const service: any = new SemanticSearchService();
+    const withoutText = await service.extractItemContent(book);
+    expect(withoutText.content).to.equal("A book");
+    expect(withoutText.pdfExtractionFailed).to.equal(false);
+
+    // Zotero writes the text it indexed to this file
+    const { path } = (Zotero as any).Fulltext.getItemCacheFile(epub);
+    await IOUtils.makeDirectory(PathUtils.parent(path), { ignoreExisting: true });
+    await IOUtils.writeUTF8(path, "The first chapter.");
+    const { content } = await service.extractItemContent(book);
+    expect(content).to.equal("A book\n\nThe first chapter.");
+    await book.eraseTx();
   });
 
   it("reads children of a library that Zotero has not loaded yet", async function () {
