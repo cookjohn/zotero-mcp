@@ -2,6 +2,8 @@ declare const expect: Chai.ExpectStatic;
 declare const IOUtils: any;
 declare const PathUtils: any;
 
+import { loadFullyIndexedIDs } from "../src/modules/pdfTextExtraction";
+
 const PAGES = 130; // More than the 100 pages Zotero indexes by default
 const LINES = 45;
 const PORT_PREF = "extensions.zotero.zotero-mcp-plugin.mcp.server.port";
@@ -145,6 +147,18 @@ describe("content retrieval over HTTP", function () {
     const library = await callJson("search_fulltext", { q: "深度学习" });
     expect(library.coverage.complete).to.equal(true);
     expect(library.results.map((r: any) => r.itemKey)).to.contain(item.key);
+  });
+
+  it("agrees with Zotero on which attachments are fully indexed", async function () {
+    const fulltext = (Zotero as any).Fulltext;
+    await fulltext.indexItems(item.getAttachments());
+    const complete = (await loadFullyIndexedIDs())!;
+    const states: Record<string, boolean> = {};
+    for (const id of item.getAttachments()) {
+      states[Zotero.Items.get(id).key] = complete.has(id);
+      expect(complete.has(id)).to.equal(await fulltext.isFullyIndexed(Zotero.Items.get(id)));
+    }
+    expect(states).to.deep.equal({ [pdfKey]: false, [textKey]: true });
   });
 
   it("reads children of a library that Zotero has not loaded yet", async function () {

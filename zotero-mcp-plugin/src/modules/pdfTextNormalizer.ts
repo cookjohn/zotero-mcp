@@ -32,7 +32,9 @@ const CJK_GAP = new RegExp(`(?<=[${CJK}]) +(?=[${CJK}])`, "g");
 const CJK_NAME_LIST = /^[\u4e00-\u9fff]{2,4}(?: [\u4e00-\u9fff]{2,4})+$/;
 const NAME_LIST_MAX_LENGTH = 40;
 
-const UNICODE_SPACES = /[\t\v\u00a0\u2000-\u200b\u202f\u205f\u3000\ufeff]+/g;
+/** One or more spaces of any kind, except a single ordinary space. */
+const ODD_SPACES =
+  /[\t\v\u00a0\u2000-\u200b\u202f\u205f\u3000\ufeff][ \t\v\u00a0\u2000-\u200b\u202f\u205f\u3000\ufeff]*| [ \t\v\u00a0\u2000-\u200b\u202f\u205f\u3000\ufeff]+/g;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\x00-\x08\x0e-\x1f\x7f]/g;
 
@@ -44,16 +46,26 @@ const FURNITURE_MIN_SHARE = 0.3;
 /** Forms and records repeat the same lines on every page; those are content. */
 const FURNITURE_MAX_REMOVED = 0.15;
 
-function cleanLine(line: string): string {
-  const spaced = line
-    .replace(CONTROL_CHARS, "")
-    .replace(UNICODE_SPACES, " ")
-    .replace(/ {2,}/g, " ")
-    .trim();
-  if (spaced.length <= NAME_LIST_MAX_LENGTH && CJK_NAME_LIST.test(spaced)) {
-    return spaced;
+/**
+ * Steps that work on the whole text at once. A search normalizes the text of
+ * every attachment in the library, and doing this per line is much slower.
+ */
+function cleanCharacters(raw: string): string {
+  let text = raw.replace(/\r\n?/g, "\n");
+  // Words hyphenated across printed lines (OCR output keeps these).
+  if (text.includes("-\n")) {
+    text = text.replace(/(\p{Ll})-\n(?=\p{Ll})/gu, "$1");
   }
-  return spaced.replace(CJK_GAP, "");
+  return text.replace(CONTROL_CHARS, "").replace(ODD_SPACES, " ");
+}
+
+function cleanLine(untrimmed: string): string {
+  const line = untrimmed.trim();
+  if (!line.includes(" ")) return line;
+  if (line.length <= NAME_LIST_MAX_LENGTH && CJK_NAME_LIST.test(line)) {
+    return line;
+  }
+  return line.replace(CJK_GAP, "");
 }
 
 function count(map: Map<string, number>, key: string): void {
@@ -127,10 +139,7 @@ function stripFurniture(original: string[][]): string[][] {
 export function normalizePdfText(raw: string): NormalizedPdfText {
   if (!raw || typeof raw !== "string") return { text: "", pageStarts: [] };
 
-  const cleaned = raw
-    .replace(/\r\n?/g, "\n")
-    // Words hyphenated across printed lines (OCR output keeps these).
-    .replace(/(\p{Ll})-\n(?=\p{Ll})/gu, "$1")
+  const cleaned = cleanCharacters(raw)
     .split("\f")
     .map((page) => tidyBlankLines(page.split("\n").map(cleanLine)));
   cleaned.forEach(dropBlankEdges);

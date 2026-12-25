@@ -41,8 +41,36 @@ export interface PdfWorkerLike {
   terminate(): void;
 }
 
-/** Whether Zotero indexed the whole attachment rather than its first pages. */
-export async function isZoteroTextComplete(attachment: any): Promise<boolean> {
+/**
+ * IDs of all attachments that Zotero indexed completely. isFullyIndexed() runs
+ * two queries per attachment, which adds up to seconds for a whole library.
+ * Null when the query fails; isZoteroTextComplete() then asks Zotero.
+ */
+export async function loadFullyIndexedIDs(): Promise<Set<number> | null> {
+  try {
+    // Same conditions as Zotero.Fulltext.getIndexedState()
+    const ids: number[] = await Zotero.DB.columnQueryAsync(
+      "SELECT itemID FROM fulltextItems WHERE synced != ? AND (" +
+        "(indexedPages > 0 AND indexedPages >= COALESCE(totalPages, 0)) OR " +
+        "(indexedPages IS NULL AND indexedChars > 0 AND indexedChars >= COALESCE(totalChars, 0)))",
+      [Zotero.Fulltext.SYNC_STATE_MISSING],
+    );
+    return new Set(ids);
+  } catch (error) {
+    ztoolkit.log(`[PdfSource] Could not list indexed attachments: ${error}`, "warn");
+    return null;
+  }
+}
+
+/**
+ * Whether Zotero indexed the whole attachment rather than its first pages.
+ * @param fullyIndexed result of loadFullyIndexedIDs(), to save the queries
+ */
+export async function isZoteroTextComplete(
+  attachment: any,
+  fullyIndexed?: Set<number> | null,
+): Promise<boolean> {
+  if (fullyIndexed) return fullyIndexed.has(attachment.id);
   const fulltext = Zotero?.Fulltext;
   try {
     // Preferred: Zotero's own notion of "fully indexed", which accounts for
@@ -134,12 +162,16 @@ export async function extractPdfText(
      * plugin's opt-in OCR service; pass null to disable the fallback.
      */
     ocr?: OcrLike | null;
+    /** See isZoteroTextComplete(). */
+    fullyIndexed?: Set<number> | null;
   } = {},
 ): Promise<PdfTextResult> {
   const attachmentLabel = attachment?.key ?? "attachment";
   const ocr = options.ocr === null ? null : (options.ocr ?? getOcrService());
   const cachedText = await readZoteroCachedFulltext(attachment);
-  const cacheComplete = cachedText ? await isZoteroTextComplete(attachment) : false;
+  const cacheComplete = cachedText
+    ? await isZoteroTextComplete(attachment, options.fullyIndexed)
+    : false;
   const filePath = options.filePath ?? null;
 
   let workerText: string | null = null;
