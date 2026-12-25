@@ -1,211 +1,175 @@
 /**
  * Semantic Text Chunker for Embedding
  *
- * Splits text into semantically meaningful chunks for embedding generation.
- * Features:
- * - Document structure detection (abstract, sections, references)
- * - Quality assessment and garbage filtering
- * - Sentence-level splitting with semantic boundaries
- * - Support for Chinese and English academic papers
+ * Splits a document into chunks for embedding, along its structure (abstract,
+ * sections, paragraphs) and its sentences. Leaves out the bibliography and
+ * lines that are not text; everything else ends up in some chunk.
  */
 
 declare let ztoolkit: ZToolkit;
 
-// ============== Interfaces ==============
-
 export interface ChunkerOptions {
   maxChunkSize: number;      // Maximum chunk size (characters)
-  minChunkSize: number;      // Minimum chunk size
-  overlapSentences: number;  // Number of sentences to overlap
+  minChunkSize: number;      // Shorter pieces are joined with their neighbours
   skipReferences: boolean;   // Skip reference section
-  qualityThreshold: number;  // Minimum quality score (0-100)
-}
-
-export interface TextChunk {
-  id: number;
-  text: string;
-  startPos: number;
-  endPos: number;
 }
 
 export interface SemanticChunk {
   text: string;
-  type: 'abstract' | 'keywords' | 'section' | 'paragraph' | 'references';
-  title?: string;
-  importance: 'high' | 'normal' | 'low';
-  quality: number;
+  type: 'abstract' | 'keywords' | 'section' | 'paragraph';
+}
+
+interface Range {
+  start: number;
+  end: number;
 }
 
 interface DocumentStructure {
-  hasAbstract: boolean;
-  abstractStart?: number;
-  abstractEnd?: number;
-  hasKeywords: boolean;
-  keywordsStart?: number;
-  keywordsEnd?: number;
-  sections: Array<{ level: number; title: string; position: number }>;
-  referencesStart: number | null;
-  referencesEnd?: number;
+  abstract?: Range;
+  keywords?: Range;
+  references?: Range;
+  sections: number[];        // Where section headings start
 }
 
-interface QualityResult {
-  score: number;
-  issues: string[];
-  shouldIndex: boolean;
+// ============== Cleaning ==============
+
+// Letters that can appear in any document. Decomposed Hangul is not among
+// them: after normalization it only remains in garbled text.
+const COMMON_LETTER = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}\p{Script=Common}\p{Script=Inherited}\uAC00-\uD7A3\u3131-\u318E]/u;
+
+const OTHER_SCRIPTS = [
+  'Cyrillic', 'Arabic', 'Hebrew', 'Thai', 'Devanagari', 'Bengali', 'Tamil', 'Telugu', 'Kannada',
+  'Malayalam', 'Gujarati', 'Gurmukhi', 'Oriya', 'Sinhala', 'Georgian', 'Armenian', 'Ethiopic',
+  'Khmer', 'Lao', 'Tibetan', 'Myanmar', 'Mongolian', 'Syriac', 'Thaana'
+].map(name => ({ name, pattern: new RegExp(`\\p{Script=${name}}`, 'u') }));
+
+function countMatches(text: string, pattern: RegExp): number {
+  return (text.match(pattern) || []).length;
 }
 
-// ============== Text Quality Preprocessor ==============
-
-export class TextQualityPreprocessor {
-  /**
-   * Preprocess and assess text quality
-   */
-  static process(text: string): { text: string; quality: QualityResult } {
-    if (!text || text.trim().length === 0) {
-      return {
-        text: '',
-        quality: { score: 0, issues: ['empty'], shouldIndex: false }
-      };
+/**
+ * Finds the letters a reader of this document could not read. A PDF with a
+ * broken font table yields letters from a dozen scripts at random, while real
+ * text sticks to a few.
+ */
+function findUnreadableLetters(text: string): (line: string) => number {
+  const scripts = new Map<string, string>(); // letter -> script, "" if common
+  const scriptOf = (letter: string) => {
+    let script = scripts.get(letter);
+    if (script === undefined) {
+      script = COMMON_LETTER.test(letter)
+        ? ''
+        : OTHER_SCRIPTS.find(({ pattern }) => pattern.test(letter))?.name ?? 'other';
+      scripts.set(letter, script);
     }
+    return script;
+  };
 
-    let processed = text;
-
-    // 1. Normalize whitespace
-    processed = processed
-      .replace(/\r\n/g, '\n')
-      .replace(/\r/g, '\n')
-      .replace(/\t/g, ' ')
-      .replace(/\u00A0/g, ' ')
-      .replace(/[\u2000-\u200B]/g, ' ')
-      .replace(/ {3,}/g, '  ');
-
-    // 2. Remove control characters (keep newlines)
-    processed = processed.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
-
-    // 3. Remove garbage lines (OCR failures)
-    processed = this.removeGarbageLines(processed);
-
-    // 4. Remove repeated header/footer lines
-    processed = this.removeRepeatedLines(processed);
-
-    // 5. Clean up excessive newlines
-    processed = processed.replace(/\n{4,}/g, '\n\n\n').trim();
-
-    // 6. Assess quality
-    const quality = this.assessQuality(processed);
-
-    return { text: processed, quality };
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (const letter of text.match(/\p{L}/gu) || []) {
+    const script = scriptOf(letter);
+    if (!script) continue;
+    counts.set(script, (counts.get(script) || 0) + 1);
+    total++;
   }
+  if (total === 0) return () => 0;
 
-  /**
-   * Remove lines that are mostly punctuation/symbols (OCR failure signature)
-   */
-  private static removeGarbageLines(text: string): string {
-    return text.split('\n').filter(line => {
-      const trimmed = line.trim();
-      if (trimmed.length === 0) return true; // Keep empty lines for structure
-
-      // Valid characters: Chinese + English letters + digits
-      const validChars = (trimmed.match(/[a-zA-Z\u4e00-\u9fa5\d]/g) || []).length;
-      const validRatio = validChars / trimmed.length;
-
-      // If valid characters < 30% and line is not too short, it's garbage
-      if (validRatio < 0.3 && trimmed.length > 5) {
-        return false;
-      }
-
-      // Remove single character lines (likely OCR artifacts) except numbers
-      if (trimmed.length <= 2 && !/^[\d]+[.、)]?$/.test(trimmed)) {
-        return false;
-      }
-
-      return true;
-    }).join('\n');
+  // The scripts that make up nearly all of these letters
+  const main: string[] = [];
+  let covered = 0;
+  for (const [script, count] of [...counts].sort((x, y) => y[1] - x[1])) {
+    if (covered >= total * 0.9) break;
+    main.push(script);
+    covered += count;
   }
-
-  /**
-   * Remove lines that appear too frequently (headers/footers)
-   */
-  private static removeRepeatedLines(text: string): string {
-    const lines = text.split('\n');
-    if (lines.length <= 10) return text;
-
-    // Count line frequency
-    const freq: Record<string, number> = {};
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.length >= 5 && trimmed.length <= 100) {
-        freq[trimmed] = (freq[trimmed] || 0) + 1;
-      }
-    }
-
-    // Remove lines appearing more than 3 times
-    const filtered = lines.filter(line => {
-      const trimmed = line.trim();
-      return !freq[trimmed] || freq[trimmed] <= 3;
-    });
-
-    // Only apply if we didn't remove too much
-    if (filtered.length >= lines.length * 0.9) {
-      return filtered.join('\n');
-    }
-    return text;
-  }
-
-  /**
-   * Assess text quality
-   */
-  private static assessQuality(text: string): QualityResult {
-    const issues: string[] = [];
-    let score = 100;
-
-    if (!text || text.length < 50) {
-      return { score: 0, issues: ['too_short'], shouldIndex: false };
-    }
-
-    const noSpace = text.replace(/\s/g, '');
-
-    // 1. Valid character ratio (Chinese + English)
-    const validChars = (text.match(/[a-zA-Z\u4e00-\u9fa5]/g) || []).length;
-    const validRatio = validChars / Math.max(1, noSpace.length);
-    if (validRatio < 0.4) {
-      score -= 40;
-      issues.push(`low_valid_ratio:${(validRatio * 100).toFixed(0)}%`);
-    }
-
-    // 2. Punctuation ratio
-    const punct = (text.match(/[，。、；：""''！？…—,.;:!?"'\-\(\)\[\]]/g) || []).length;
-    const punctRatio = punct / text.length;
-    if (punctRatio > 0.25) {
-      score -= 30;
-      issues.push(`high_punct:${(punctRatio * 100).toFixed(0)}%`);
-    }
-
-    // 3. Consecutive punctuation (strong OCR failure indicator)
-    if (/[，。、；：,.;:]{4,}/.test(text)) {
-      score -= 30;
-      issues.push('consecutive_punct');
-    }
-
-    // 4. Average line length
-    const lines = text.split('\n').filter(l => l.trim().length > 0);
-    if (lines.length > 5) {
-      const avgLineLen = lines.reduce((s, l) => s + l.length, 0) / lines.length;
-      if (avgLineLen < 15) {
-        score -= 20;
-        issues.push(`short_lines:avg${avgLineLen.toFixed(0)}`);
-      }
-    }
-
-    return {
-      score: Math.max(0, score),
-      issues,
-      shouldIndex: score >= 30 && text.length >= 50
-    };
-  }
+  const readable = new Set(main.length <= 3 ? ['', ...main] : ['']);
+  return line => (line.match(/\p{L}/gu) || []).filter(letter => !readable.has(scriptOf(letter))).length;
 }
 
-// ============== Semantic Text Chunker ==============
+/**
+ * Remove lines that are not text: symbols without words, left over from
+ * figures and formulas, and garbled letters.
+ */
+function removeGarbageLines(text: string): string {
+  const countUnreadable = findUnreadableLetters(text);
+  return text.split('\n').filter(line => {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return true; // Keep empty lines for structure
+
+    const valid = countMatches(trimmed, /[\p{L}\p{M}\p{N}]/gu);
+    if (valid === 0 || (valid < trimmed.length * 0.3 && trimmed.length > 5)) return false;
+
+    // Single characters are mostly artifacts, except numbers and "摘要"
+    if (trimmed.length <= 2 && !/^(\d+[.、)]?|\p{Script=Han}{2})$/u.test(trimmed)) return false;
+
+    return countUnreadable(trimmed) <= countMatches(trimmed, /\p{L}/gu) * 0.3;
+  }).join('\n');
+}
+
+/**
+ * Remove lines that appear too frequently (headers/footers)
+ */
+function removeRepeatedLines(text: string): string {
+  const lines = text.split('\n');
+  if (lines.length <= 10) return text;
+
+  const freq = new Map<string, number>();
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.length >= 5 && trimmed.length <= 100) {
+      freq.set(trimmed, (freq.get(trimmed) || 0) + 1);
+    }
+  }
+  const filtered = lines.filter(line => (freq.get(line.trim()) || 0) <= 3);
+
+  // Only apply if we didn't remove too much
+  return filtered.length >= lines.length * 0.9 ? filtered.join('\n') : text;
+}
+
+function cleanText(text: string): string {
+  const normalized = text
+    .normalize('NFC')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\t\u00A0\u2000-\u200B]/g, ' ')
+    .replace(/ {3,}/g, '  ')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
+  return removeRepeatedLines(removeGarbageLines(normalized)).replace(/\n{4,}/g, '\n\n\n').trim();
+}
+
+/** Tables of numbers and the like have nothing to search for. */
+function isMostlyWords(text: string): boolean {
+  return countMatches(text, /\p{L}/gu) >= countMatches(text, /\S/gu) * 0.2;
+}
+
+// ============== Splitting ==============
+
+/**
+ * Split into sentences without losing a character: joining the parts gives
+ * the text again. A period ends a sentence only before a space, so numbers
+ * like 3.14 stay whole.
+ */
+function splitSentences(text: string): string[] {
+  return text.split(/(?<=[。！？；][”’」』）]*)(?![”’」』）])|(?<=[.!?;]["'”’)\]]*)(?=\s)/u).filter(Boolean);
+}
+
+/** Split a text without sentence marks at line breaks, commas or spaces. */
+function splitLong(text: string, maxSize: number): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > maxSize) {
+    const part = rest.slice(0, maxSize);
+    const end = [/\n(?!.*\n)/s, /[，、,:：](?!.*[，、,:：])/s, /\s(?!.*\s)/s]
+      .map(pattern => part.search(pattern) + 1)
+      .find(position => position >= maxSize / 2)
+      // Do not cut a character outside the basic plane in half
+      ?? (/[\uD800-\uDBFF]$/.test(part) ? maxSize - 1 : maxSize);
+    parts.push(rest.slice(0, end));
+    rest = rest.slice(end);
+  }
+  return [...parts, rest];
+}
 
 export class TextChunker {
   private options: ChunkerOptions;
@@ -214,215 +178,75 @@ export class TextChunker {
     this.options = {
       maxChunkSize: options.maxChunkSize || 500,
       minChunkSize: options.minChunkSize || 50,
-      overlapSentences: options.overlapSentences || 1,
-      skipReferences: options.skipReferences ?? true,
-      qualityThreshold: options.qualityThreshold || 30
+      skipReferences: options.skipReferences ?? true
     };
   }
 
   /**
-   * Main entry: chunk text with preprocessing
+   * Main entry: split a text into chunks
    */
   chunk(text: string): string[] {
     const startTime = Date.now();
-    ztoolkit.log(`[TextChunker] Starting: input length=${text?.length || 0}`);
-
-    if (!text || text.trim().length < this.options.minChunkSize) {
-      ztoolkit.log(`[TextChunker] Text too short, returning empty`);
-      return [];
-    }
-
-    // 1. Preprocess and quality check
-    const { text: cleanText, quality } = TextQualityPreprocessor.process(text);
-
-    if (!quality.shouldIndex) {
-      ztoolkit.log(`[TextChunker] Quality too low (${quality.score}), skipping: ${quality.issues.join(', ')}`);
-      return [];
-    }
-
-    if (quality.score < 60) {
-      ztoolkit.log(`[TextChunker] Low quality warning: ${quality.score}, issues: ${quality.issues.join(', ')}`);
-    }
-
-    // 2. Detect document structure
-    const structure = this.detectStructure(cleanText);
-    ztoolkit.log(`[TextChunker] Structure: abstract=${structure.hasAbstract}, sections=${structure.sections.length}, refs=${structure.referencesStart !== null}`);
-
-    // 3. Split into semantic units
-    const units = this.splitByStructure(cleanText, structure);
-    ztoolkit.log(`[TextChunker] Semantic units: ${units.length}`);
-
-    // 4. Balance chunk sizes
-    const chunks = this.balanceChunks(units);
-
-    // 5. Extract text only
-    const result = chunks
-      .filter(c => c.quality >= this.options.qualityThreshold)
-      .map(c => c.text);
-
-    const totalChars = result.reduce((sum, chunk) => sum + chunk.length, 0);
-    if (cleanText.length >= 1000 && totalChars < cleanText.length * 0.25) {
-      ztoolkit.log(
-        `[TextChunker] WARNING: output chunks cover only ${totalChars} of ${cleanText.length} chars; ` +
-        `structure detection may have discarded content`,
-        'warn'
-      );
-    }
-
-    const elapsed = Date.now() - startTime;
-    const avgSize = result.length > 0
-      ? Math.round(totalChars / result.length)
-      : 0;
-    ztoolkit.log(`[TextChunker] Done: ${result.length} chunks, avg size=${avgSize}, time=${elapsed}ms`);
-
-    return result;
+    const chunks = this.chunkWithMetadata(text).map(c => c.text);
+    ztoolkit.log(`[TextChunker] ${text?.length || 0} chars -> ${chunks.length} chunks with ${chunks.reduce((sum, c) => sum + c.length, 0)} chars in ${Date.now() - startTime}ms`);
+    return chunks;
   }
 
-  /**
-   * Chunk with full metadata
-   */
   chunkWithMetadata(text: string): SemanticChunk[] {
-    if (!text || text.trim().length < this.options.minChunkSize) {
-      return [];
-    }
-
-    const { text: cleanText, quality } = TextQualityPreprocessor.process(text);
-    if (!quality.shouldIndex) return [];
-
-    const structure = this.detectStructure(cleanText);
-    const units = this.splitByStructure(cleanText, structure);
-    return this.balanceChunks(units);
-  }
-
-  /**
-   * Legacy interface: chunk with positions
-   */
-  chunkWithPositions(text: string): TextChunk[] {
-    const chunks = this.chunk(text);
-    const result: TextChunk[] = [];
-    let searchStart = 0;
-
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkText = chunks[i];
-      const startPos = text.indexOf(chunkText.substring(0, Math.min(50, chunkText.length)), searchStart);
-      const endPos = startPos >= 0 ? startPos + chunkText.length : searchStart + chunkText.length;
-
-      result.push({
-        id: i,
-        text: chunkText,
-        startPos: startPos >= 0 ? startPos : searchStart,
-        endPos
-      });
-
-      searchStart = startPos >= 0 ? startPos + 1 : searchStart + 1;
-    }
-
-    return result;
+    const clean = cleanText(text || '');
+    if (!clean) return [];
+    const pieces = this.splitByStructure(clean, this.detectStructure(clean));
+    const chunks = this.mergeShortPieces(pieces.flatMap(piece => this.splitToSize(piece)));
+    return chunks.length > 1 ? chunks.filter(c => isMostlyWords(c.text)) : chunks;
   }
 
   /**
    * Detect document structure (abstract, sections, references)
    */
   private detectStructure(text: string): DocumentStructure {
-    const structure: DocumentStructure = {
-      hasAbstract: false,
-      hasKeywords: false,
-      sections: [],
-      referencesStart: null
-    };
+    const structure: DocumentStructure = { sections: [] };
 
     // Detect abstract (Chinese and English).
     // Only accept a heading at the start of a line near the beginning of the
     // document: an ordinary body use of "abstract" (e.g. "we abstract the
-    // problem...") must not move the body start past most of the document.
+    // problem...") is not a heading.
     const ABSTRACT_SEARCH_WINDOW = 5000;
     const abstractPatterns = [
-      /^[ \t]*(?:摘[ \t]*要|Abstract|ABSTRACT)[ \t]*[：:]?[ \t]*(?:\n[ \t]*)?([\s\S]*?)(?=\n[ \t]*\n|关键词|Keywords|Key\s*words|1\s*[\.、]|一[、．.]|Introduction|引言)/m,
-      /^[ \t]*(?:摘[ \t]*要|Abstract|ABSTRACT)[ \t]*[：:]?[ \t]*\n?([\s\S]{50,800}?)(?=\n[ \t]*\n)/m
+      /^[ \t]*(?:摘[ \t]*要|Abstract|ABSTRACT)[ \t]*[：:]?\s*[\s\S]+?(?=\n[ \t]*\n|关键词|Keywords|Key\s*words|1\s*[.、]|一[、．.]|Introduction|引言)/m,
+      /^[ \t]*(?:摘[ \t]*要|Abstract|ABSTRACT)[ \t]*[：:]?\s*[\s\S]{50,800}?(?=\n[ \t]*\n)/m
     ];
-
     for (const pattern of abstractPatterns) {
       const match = pattern.exec(text);
       if (match && match.index <= ABSTRACT_SEARCH_WINDOW) {
-        structure.hasAbstract = true;
-        structure.abstractStart = match.index;
-        structure.abstractEnd = match.index + match[0].length;
+        structure.abstract = { start: match.index, end: match.index + match[0].length };
         break;
       }
     }
 
     // Detect keywords (near the front matter as well)
-    const keywordsMatch = text.match(
-      /^(关键词|Keywords|Key\s*words)[ \t]*[：:]?[ \t]*([\s\S]*?)(?=\n[ \t]*\n|\n[一二三四五1-9])/im
-    );
-    if (keywordsMatch && keywordsMatch.index! <= ABSTRACT_SEARCH_WINDOW + 3000) {
-      structure.hasKeywords = true;
-      structure.keywordsStart = keywordsMatch.index!;
-      structure.keywordsEnd = keywordsMatch.index! + keywordsMatch[0].length;
+    const keywords = /^(关键词|Keywords|Key\s*words)[ \t]*[：:]?[ \t]*([\s\S]*?)(?=\n[ \t]*\n|\n[一二三四五1-9])/im.exec(text);
+    if (keywords && keywords.index <= ABSTRACT_SEARCH_WINDOW + 3000) {
+      structure.keywords = { start: keywords.index, end: keywords.index + keywords[0].length };
     }
 
     // Detect section headers (Chinese numbered, Arabic numbered, Markdown)
-    const sectionPatterns: Array<{ pattern: RegExp; levelFn: (m: string) => number }> = [
-      {
-        pattern: /^([一二三四五六七八九十]+)[、.．]\s*(.{2,50})$/gm,
-        levelFn: () => 1
-      },
-      {
-        pattern: /^(\d+)[\.．]\s*(.{2,50})$/gm,
-        levelFn: (m) => m.length === 1 ? 1 : 2
-      },
-      {
-        pattern: /^(\d+\.\d+)[\.．]?\s*(.{2,50})$/gm,
-        levelFn: () => 2
-      },
-      {
-        pattern: /^(#{1,3})\s*(.{2,50})$/gm,
-        levelFn: (m) => m.length
-      },
-    ];
-
-    for (const { pattern, levelFn } of sectionPatterns) {
-      let match;
-      while ((match = pattern.exec(text)) !== null) {
-        structure.sections.push({
-          level: levelFn(match[1]),
-          title: (match[2] || match[0]).trim(),
-          position: match.index
-        });
-      }
+    const sectionPattern = /^(?:[一二三四五六七八九十]+[、.．]|\d+(?:\.\d+)?[.．]|\d+\.\d+|#{1,3})\s*\S.{1,49}$/gm;
+    for (const match of text.matchAll(sectionPattern)) {
+      structure.sections.push(match.index!);
     }
-
-    // Sort sections by position
-    structure.sections.sort((a, b) => a.position - b.position);
 
     // Detect references section.
     // A table of contents often contains "Bibliography" or "References" near
     // the start; taking the first match there truncates the whole body. Only
     // consider headings in the last ~40% of the document and use the last one.
     const REFERENCE_MIN_FRACTION = 0.6;
-    const refPatterns = [
-      /^[ \t]*(?:参考文献|References|Bibliography|REFERENCES)[ \t]*$/gmi,
-      /^[ \t]*(?:参考文献|References)[ \t]*[：:]?[ \t]*$/gmi
-    ];
-    const minRefPos = Math.floor(text.length * REFERENCE_MIN_FRACTION);
-    let referencesStart: number | null = null;
-    for (const pattern of refPatterns) {
-      let match: RegExpExecArray | null;
-      while ((match = pattern.exec(text)) !== null) {
-        if (match.index >= minRefPos) {
-          referencesStart = referencesStart === null
-            ? match.index
-            : Math.max(referencesStart, match.index);
-        }
-        if (match[0].length === 0) pattern.lastIndex++;
-      }
-    }
-    if (referencesStart !== null) {
-      const referencesEnd = this.findReferencesEnd(text, referencesStart);
+    const headings = [...text.matchAll(/^[ \t]*(?:参考文献|References|Bibliography)[ \t]*[：:]?[ \t]*$/gim)];
+    const start = headings.map(match => match.index!).filter(index => index >= text.length * REFERENCE_MIN_FRACTION).pop();
+    if (start !== undefined) {
+      const end = this.findReferencesEnd(text, start);
       // A heading that no bibliography follows is not a references section.
-      if (referencesEnd !== null) {
-        structure.referencesStart = referencesStart;
-        structure.referencesEnd = referencesEnd;
+      if (end !== null) {
+        structure.references = { start, end };
       }
     }
 
@@ -463,327 +287,89 @@ export class TextChunker {
   }
 
   /**
-   * Split text by document structure into semantic units
+   * Cut a text at its headings and blank lines. Apart from the bibliography,
+   * the pieces cover the whole text.
    */
   private splitByStructure(text: string, structure: DocumentStructure): SemanticChunk[] {
-    const units: SemanticChunk[] = [];
-    let processedEnd = 0;
+    const { abstract, keywords, references, sections } = structure;
+    const cuts = new Map<number, SemanticChunk['type'] | 'references'>([[0, 'paragraph']]);
+    for (const match of text.matchAll(/\n[ \t]*\n\s*/g)) cuts.set(match.index! + match[0].length, 'paragraph');
+    for (const position of sections) cuts.set(position, 'section');
 
-    // 1. Abstract as high-importance unit
-    if (structure.hasAbstract && structure.abstractEnd) {
-      const abstractText = text.substring(structure.abstractStart || 0, structure.abstractEnd).trim();
-      if (abstractText.length >= this.options.minChunkSize) {
-        units.push({
-          text: abstractText,
-          type: 'abstract',
-          importance: 'high',
-          quality: 100
-        });
-        processedEnd = Math.max(processedEnd, structure.abstractEnd);
+    // These ranges stay whole, so drop the cuts inside them
+    const ranges = [
+      { range: abstract, type: 'abstract' as const },
+      { range: keywords, type: 'keywords' as const },
+      { range: this.options.skipReferences ? references : undefined, type: 'references' as const }
+    ];
+    for (const { range, type } of ranges) {
+      if (!range) continue;
+      for (const position of [...cuts.keys()]) {
+        if (position > range.start && position < range.end) cuts.delete(position);
       }
+      cuts.set(range.start, type);
+      if (!cuts.has(range.end)) cuts.set(range.end, 'paragraph');
     }
 
-    // 2. Keywords (optional, often useful for search)
-    if (structure.hasKeywords && structure.keywordsEnd) {
-      const keywordsText = text.substring(structure.keywordsStart!, structure.keywordsEnd).trim();
-      if (keywordsText.length >= 20) {
-        units.push({
-          text: keywordsText,
-          type: 'keywords',
-          importance: 'normal',
-          quality: 100
-        });
-        processedEnd = Math.max(processedEnd, structure.keywordsEnd);
-      }
-    }
-
-    // 3. Body content - by sections or paragraphs
-    const bodyStart = processedEnd;
-    const bodyEnd = structure.referencesStart !== null && structure.referencesStart > bodyStart
-      ? structure.referencesStart
-      : text.length;
-
-    const bodySections = bodyEnd > bodyStart
-      ? structure.sections.filter(s => s.position >= bodyStart && s.position < bodyEnd)
-      : [];
-    const unitsBeforeBody = units.length;
-
-    if (bodySections.length > 0) {
-      // Has section structure. Short pieces (a heading directly followed by a
-      // subheading, numbered list entries) are carried into the next section
-      // instead of being dropped.
-      let start = bodySections[0].position;
-      let title = bodySections[0].title;
-      for (let i = 0; i < bodySections.length; i++) {
-        const nextPos = bodySections[i + 1]?.position || bodyEnd;
-        const sectionText = text.substring(start, nextPos).trim();
-
-        if (sectionText.length >= this.options.minChunkSize) {
-          units.push({
-            text: sectionText,
-            type: 'section',
-            title,
-            importance: 'normal',
-            quality: 90
-          });
-        } else if (i < bodySections.length - 1) {
-          continue;
-        } else if (units.length > unitsBeforeBody && sectionText) {
-          units[units.length - 1].text += '\n' + sectionText;
-        }
-        start = nextPos;
-        title = bodySections[i + 1]?.title ?? title;
-      }
-
-      // Content before first section
-      if (bodySections[0].position > bodyStart) {
-        const preText = text.substring(bodyStart, bodySections[0].position).trim();
-        if (preText.length >= this.options.minChunkSize) {
-          units.push({
-            text: preText,
-            type: 'paragraph',
-            importance: 'normal',
-            quality: 80
-          });
-        }
-      }
-    }
-
-    // If there are no sections inside the body range — or section splitting
-    // produced no usable unit (e.g. all detected "sections" were table-of-
-    // contents lines before the body) — fall back to paragraph splitting
-    // instead of silently producing nothing for the body.
-    if (units.length === unitsBeforeBody && bodyEnd > bodyStart) {
-      const bodyText = text.substring(bodyStart, bodyEnd);
-      const paragraphs = bodyText.split(/\n[ \t]*\n+/);
-
-      for (const para of paragraphs) {
-        const trimmed = para.trim();
-        if (trimmed.length >= this.options.minChunkSize) {
-          units.push({
-            text: trimmed,
-            type: 'paragraph',
-            importance: 'normal',
-            quality: 80
-          });
-        }
-      }
-    }
-
-    // 4. References (low importance, optionally skip)
-    const referencesEnd = structure.referencesEnd ?? text.length;
-    if (structure.referencesStart && !this.options.skipReferences) {
-      const refText = text.substring(structure.referencesStart, referencesEnd).trim();
-      if (refText.length >= this.options.minChunkSize) {
-        units.push({
-          text: refText,
-          type: 'references',
-          importance: 'low',
-          quality: 60
-        });
-      }
-    }
-
-    // 5. Whatever follows the bibliography
-    if (structure.referencesStart) {
-      const trailing = text.substring(referencesEnd).trim();
-      if (trailing.length >= this.options.minChunkSize) {
-        units.push({
-          text: trailing,
-          type: 'paragraph',
-          importance: 'normal',
-          quality: 80
-        });
-      }
-    }
-
-    return units;
+    const positions = [...cuts.keys()].sort((a, b) => a - b);
+    return positions.flatMap((position, i) => {
+      const type = cuts.get(position)!;
+      const piece = text.slice(position, positions[i + 1]).trim();
+      return type === 'references' || !piece ? [] : [{ text: piece, type }];
+    });
   }
 
   /**
-   * Balance chunk sizes: merge small, split large
+   * Split a piece that is too large by sentences. The last sentence of a chunk
+   * is repeated in the next one to keep the context.
    */
-  private balanceChunks(units: SemanticChunk[]): SemanticChunk[] {
-    const chunks: SemanticChunk[] = [];
+  private splitToSize(piece: SemanticChunk): SemanticChunk[] {
+    const { maxChunkSize } = this.options;
+    if (piece.text.length <= maxChunkSize) return [piece];
 
-    for (const unit of units) {
-      if (unit.text.length <= this.options.maxChunkSize) {
-        // Size OK, keep as is
-        chunks.push(unit);
-      } else {
-        // Too large, split by sentences
-        const subChunks = this.splitBySentences(unit);
-        chunks.push(...subChunks);
+    const chunks: string[] = [];
+    let current = '';
+    let last = '';
+    for (const sentence of splitSentences(piece.text).flatMap(s => splitLong(s, maxChunkSize))) {
+      if (current && current.length + sentence.length > maxChunkSize) {
+        chunks.push(current);
+        const canRepeat = last.length <= maxChunkSize / 2 && last.length + sentence.length <= maxChunkSize;
+        current = canRepeat ? last : '';
       }
+      current += sentence;
+      last = sentence;
     }
+    chunks.push(current);
+    return chunks.map(text => ({ ...piece, text: text.trim() })).filter(chunk => chunk.text);
+  }
 
-    // Merge consecutive small chunks of same type
+  /**
+   * Join neighbouring pieces up to the chunk size. With short ones, such as a
+   * title or the last line of a section, it may be exceeded a little.
+   */
+  private mergeShortPieces(pieces: SemanticChunk[]): SemanticChunk[] {
+    const { maxChunkSize, minChunkSize } = this.options;
+    const isBody = (chunk: SemanticChunk) => chunk.type === 'section' || chunk.type === 'paragraph';
     const merged: SemanticChunk[] = [];
-    let buffer: SemanticChunk | null = null;
-
-    for (const chunk of chunks) {
-      if (!buffer) {
-        buffer = chunk;
-        continue;
-      }
-
-      // Try to merge if same type and combined size is OK
-      const canMerge = buffer.type === chunk.type
-        && buffer.importance === chunk.importance
-        && buffer.text.length + chunk.text.length + 2 <= this.options.maxChunkSize;
-
-      if (canMerge) {
-        buffer = {
-          ...buffer,
-          text: buffer.text + '\n\n' + chunk.text,
-          quality: Math.min(buffer.quality, chunk.quality)
+    for (const [i, piece] of pieces.entries()) {
+      const last = merged[merged.length - 1];
+      const isShort = last && Math.min(last.text.length, piece.text.length) < minChunkSize;
+      // A heading belongs to the text after it
+      const isHeading = piece.type === 'section' && piece.text.length < minChunkSize && i < pieces.length - 1;
+      if (
+        last &&
+        ((isShort && !isHeading) || last.text.length < minChunkSize || (isBody(last) && isBody(piece))) &&
+        last.text.length + piece.text.length + 2 <= maxChunkSize + (isShort ? minChunkSize : 0)
+      ) {
+        merged[merged.length - 1] = {
+          text: `${last.text}\n\n${piece.text}`,
+          type: last.type === 'paragraph' ? piece.type : last.type
         };
       } else {
-        if (buffer.text.length >= this.options.minChunkSize) {
-          merged.push(buffer);
-        }
-        buffer = chunk;
+        merged.push(piece);
       }
     }
-
-    if (buffer && buffer.text.length >= this.options.minChunkSize) {
-      merged.push(buffer);
-    }
-
     return merged;
-  }
-
-  /**
-   * Split unit by sentences with overlap
-   */
-  private splitBySentences(unit: SemanticChunk): SemanticChunk[] {
-    const chunks: SemanticChunk[] = [];
-    const sentences = this.extractSentences(unit.text);
-
-    if (sentences.length === 0) {
-      // Fallback: force split by characters
-      return this.forceSplitByChars(unit);
-    }
-
-    let currentSentences: string[] = [];
-    let currentLength = 0;
-
-    for (let i = 0; i < sentences.length; i++) {
-      const sentence = sentences[i];
-
-      if (currentLength + sentence.length > this.options.maxChunkSize && currentSentences.length > 0) {
-        // Save current chunk
-        chunks.push({
-          text: currentSentences.join(' '),
-          type: unit.type,
-          title: unit.title,
-          importance: unit.importance,
-          quality: unit.quality
-        });
-
-        // Overlap: keep last N sentences
-        const overlap = currentSentences.slice(-this.options.overlapSentences);
-        currentSentences = [...overlap];
-        currentLength = overlap.reduce((s, sent) => s + sent.length + 1, 0);
-      }
-
-      currentSentences.push(sentence);
-      currentLength += sentence.length + 1;
-    }
-
-    // Last chunk
-    if (currentSentences.length > 0 && currentLength >= this.options.minChunkSize) {
-      chunks.push({
-        text: currentSentences.join(' '),
-        type: unit.type,
-        title: unit.title,
-        importance: unit.importance,
-        quality: unit.quality
-      });
-    }
-
-    return chunks;
-  }
-
-  /**
-   * Extract sentences (Chinese and English)
-   */
-  private extractSentences(text: string): string[] {
-    // Split by sentence-ending punctuation
-    const sentences = text
-      .split(/(?<=[。！？.!?;；])\s*/)
-      .map(s => s.trim())
-      .filter(s => s.length > 0);
-
-    // If no sentences found (no punctuation), split by newlines
-    if (sentences.length <= 1 && text.length > this.options.maxChunkSize) {
-      return text
-        .split(/\n+/)
-        .map(s => s.trim())
-        .filter(s => s.length > 0);
-    }
-
-    return sentences;
-  }
-
-  /**
-   * Force split by characters when sentence split fails
-   */
-  private forceSplitByChars(unit: SemanticChunk): SemanticChunk[] {
-    const chunks: SemanticChunk[] = [];
-    const text = unit.text;
-    const { maxChunkSize } = this.options;
-    const overlap = 50;
-
-    let start = 0;
-    while (start < text.length) {
-      let end = Math.min(start + maxChunkSize, text.length);
-
-      // Try to find a good break point
-      if (end < text.length) {
-        const breakChars = [' ', '，', ',', '。', '.', '、', ';', '；', '\n'];
-        for (let i = end - 1; i >= start + maxChunkSize - 100 && i >= start; i--) {
-          if (breakChars.includes(text[i])) {
-            end = i + 1;
-            break;
-          }
-        }
-      }
-
-      const chunkText = text.slice(start, end).trim();
-      if (chunkText.length >= this.options.minChunkSize) {
-        chunks.push({
-          text: chunkText,
-          type: unit.type,
-          title: unit.title,
-          importance: unit.importance,
-          quality: unit.quality - 10 // Lower quality for force-split
-        });
-      }
-
-      start = end - overlap;
-      if (start >= text.length - overlap) break;
-    }
-
-    return chunks;
-  }
-
-  /**
-   * Estimate token count
-   */
-  estimateTokens(text: string): number {
-    const cjkChars = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf\u3040-\u309f\u30a0-\u30ff]/g) || []).length;
-    const otherChars = text.length - cjkChars;
-    return Math.ceil(cjkChars * 1.5 + otherChars / 4);
-  }
-
-  /**
-   * Detect primary language
-   */
-  detectLanguage(text: string): 'zh' | 'en' {
-    const chineseChars = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length;
-    const totalChars = text.replace(/\s/g, '').length;
-    return totalChars > 0 && chineseChars / totalChars > 0.3 ? 'zh' : 'en';
   }
 }
 
@@ -791,13 +377,7 @@ export class TextChunker {
 
 let chunkerInstance: TextChunker | null = null;
 
-export function getTextChunker(options?: Partial<ChunkerOptions>): TextChunker {
-  if (!chunkerInstance || options) {
-    chunkerInstance = new TextChunker(options);
-  }
+export function getTextChunker(): TextChunker {
+  chunkerInstance ??= new TextChunker();
   return chunkerInstance;
-}
-
-export function resetTextChunker(): void {
-  chunkerInstance = null;
 }
