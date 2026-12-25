@@ -53,6 +53,14 @@ export interface IndexStatus {
   attachmentModified?: string; // See attachmentState.ts
 }
 
+// Version 2 also indexes short texts and languages besides Chinese and English
+const INDEX_VERSION = 2;
+
+/** Whether an older version found nothing to index in a text it did extract. */
+export function isWorthAnotherLook(status: { chunkCount: number; contentHash: string; version: number }): boolean {
+  return status.chunkCount === 0 && status.version < INDEX_VERSION && /^(?!failed:|empty$)/.test(status.contentHash);
+}
+
 /** What index_status records about an item, besides its key */
 export interface IndexRecord {
   contentHash: string;
@@ -790,24 +798,12 @@ export class VectorStore {
    * Bulk-load index_status change-detection fields for incremental build
    * selection (#100)
    */
-  async getIndexStatusMap(): Promise<Map<string, { contentHash: string; indexedAt: number; itemModified: string | null; attachmentModified: string | null }>> {
+  async getIndexStatusMap(): Promise<Map<string, IndexStatus>> {
     await this.ensureInitialized();
 
     // IMPORTANT: Single-line query to avoid Zotero queryAsync bug with multi-line SQL
-    const rows = await this.db.queryAsync(`SELECT item_key, content_hash, indexed_at, item_modified, attachment_modified FROM index_status`);
-
-    const map = new Map<string, { contentHash: string; indexedAt: number; itemModified: string | null; attachmentModified: string | null }>();
-    if (rows && rows.length > 0) {
-      for (const r of rows) {
-        map.set(r.item_key, {
-          contentHash: r.content_hash,
-          indexedAt: Number(r.indexed_at) || 0,
-          itemModified: r.item_modified,
-          attachmentModified: r.attachment_modified
-        });
-      }
-    }
-    return map;
+    const rows = await this.db.queryAsync(`SELECT item_key, indexed_at, version, chunk_count, content_hash, item_modified, attachment_modified FROM index_status`);
+    return new Map((rows || []).map((row: any) => [row.item_key, this.toIndexStatus(row)]));
   }
 
   /**
@@ -897,10 +893,13 @@ export class VectorStore {
     // Zotero's queryAsync returns undefined when no rows found
     if (!rows || rows.length === 0) return null;
 
-    const row = rows[0];
+    return this.toIndexStatus(rows[0]);
+  }
+
+  private toIndexStatus(row: any): IndexStatus {
     return {
       itemKey: row.item_key,
-      indexedAt: row.indexed_at,
+      indexedAt: Number(row.indexed_at) || 0,
       chunkCount: row.chunk_count,
       contentHash: row.content_hash,
       version: row.version,
@@ -948,7 +947,7 @@ export class VectorStore {
     await this.db.queryAsync(`
       INSERT OR REPLACE INTO index_status
       (item_key, indexed_at, version, chunk_count, content_hash, item_modified, attachment_modified)
-      VALUES (?, strftime('%s', 'now'), 1, ?, ?, ?, ?)
+      VALUES (?, strftime('%s', 'now'), ${INDEX_VERSION}, ?, ?, ?, ?)
     `, [itemKey, chunkCount, contentHash, itemModified || null, attachmentModified || null]);
   }
 

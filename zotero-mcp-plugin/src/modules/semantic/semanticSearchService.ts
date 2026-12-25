@@ -9,7 +9,7 @@
  */
 
 import { getEmbeddingService, EmbeddingService, EmbeddingAPIError, EmbeddingErrorType } from './embeddingService';
-import { getVectorStore, VectorStore, IndexMismatchError, type IndexRecord } from './vectorStore';
+import { getVectorStore, VectorStore, IndexMismatchError, isWorthAnotherLook, type IndexRecord } from './vectorStore';
 import { getTextChunker, TextChunker } from './textChunker';
 import { groupHitsByItem } from './similarResults';
 import { NO_ATTACHMENTS, compareAttachmentState, formatAttachmentState, type AttachmentState } from './attachmentState';
@@ -602,7 +602,7 @@ export class SemanticSearchService {
 
     if (!force) {
       const status = await this.vectorStore.getIndexStatus(item.key);
-      if (status?.contentHash === contentHash) {
+      if (status?.contentHash === contentHash && !isWorthAnotherLook(status)) {
         await this.vectorStore.updateIndexStatus(
           item.key, status.chunkCount, contentHash, itemModified, formatAttachmentState(attachments)
         );
@@ -675,7 +675,7 @@ export class SemanticSearchService {
     for (let i = 0; i < items.length; i += BATCH_SIZE) {
       await Promise.all(items.slice(i, i + BATCH_SIZE).map(async item => {
         const status = statusMap.get(item.key);
-        if (!status) {
+        if (!status || isWorthAnotherLook(status)) {
           selected.push(item);
           return;
         }

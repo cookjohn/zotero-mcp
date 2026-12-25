@@ -365,6 +365,23 @@ describe("Semantic index", function () {
     expect(await store.getIndexModel()).to.equal("mock-a");
   });
 
+  it("looks again at items for which an older version stored no vectors", async function () {
+    const item = await addItem("Биология", "");
+    const other = await addItem("Old music");
+    await service.buildIndex();
+    const store = getVectorStore();
+    for (const { key } of [item, other]) {
+      const status = (await store.getIndexStatus(key))!;
+      expect(status.chunkCount).to.equal(1);
+    }
+    await (store as any).db.queryAsync("UPDATE index_status SET version = 1");
+    await (store as any).db.queryAsync("UPDATE index_status SET chunk_count = 0 WHERE item_key = ?", [item.key]);
+    requests = [];
+    expect(await service.buildIndex()).to.include({ status: "completed", total: 1 });
+    expect(requests).to.deep.equal([["Биология"]]);
+    expect(await service.buildIndex()).to.include({ status: "completed", total: 0 });
+  });
+
   it("offers to resume a build that closing Zotero interrupted", async function () {
     await addItems(10, "music");
     answer = () => Zotero.Promise.delay(200);
