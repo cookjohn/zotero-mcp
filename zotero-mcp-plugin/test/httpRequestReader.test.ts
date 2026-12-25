@@ -447,3 +447,52 @@ describe("readHttpRequest", function () {
     });
   });
 });
+
+describe("readHttpRequest with a chunked body", function () {
+  const chunked = (parts: string[], tail = "0\r\n\r\n") => {
+    const chunks = parts.map((part) => {
+      const size = encoder.encode(part).length.toString(16);
+      return `${size}\r\n${part}\r\n`;
+    });
+    return encoder.encode(
+      "POST /mcp HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" +
+        chunks.join("") +
+        tail,
+    );
+  };
+
+  it("decodes it wherever the socket splits the stream", async function () {
+    const raw = chunked([ACCENTED_BODY.slice(0, 20), ACCENTED_BODY.slice(20)]);
+    for (let size = 1; size <= raw.length; size++) {
+      const read = await readHttpRequest(new FakeReader(raw, size), {
+        sleep: noSleep,
+      });
+      expect(read.complete, `size ${size}`).to.equal(true);
+      expect(read.body, `size ${size}`).to.equal(ACCENTED_BODY);
+      expect(read.trailingBytes).to.equal(0);
+    }
+  });
+
+  it("accepts chunk extensions, trailers and an empty body", async function () {
+    const raw = encoder.encode(
+      "POST /mcp HTTP/1.1\r\ntransfer-encoding: Chunked\r\n\r\n" +
+        "2;a=b\r\n{}\r\n0\r\nX-Sum: 1\r\n\r\n",
+    );
+    const read = await readHttpRequest(new FakeReader(raw, 7), { sleep: noSleep });
+    expect(read.complete).to.equal(true);
+    expect(read.body).to.equal("{}");
+    const empty = await readHttpRequest(new FakeReader(chunked([]), 7), {
+      sleep: noSleep,
+    });
+    expect(empty.complete).to.equal(true);
+    expect(empty.body).to.equal("");
+  });
+
+  it("reports a missing end, a bad size and an oversized body", async function () {
+    const read = (raw: Uint8Array, maxRequestSize?: number) =>
+      readHttpRequest(new FakeReader(raw, 64), { sleep: noSleep, maxRequestSize });
+    expect((await read(chunked(["{}"], ""))).incompleteReason).to.equal("body-truncated");
+    expect((await read(chunked([], "zz\r\n"))).incompleteReason).to.equal("body-malformed");
+    expect((await read(chunked(["x".repeat(500)]), 200)).incompleteReason).to.equal("too-large");
+  });
+});

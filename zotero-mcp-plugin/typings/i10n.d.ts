@@ -321,6 +321,7 @@ export type FluentMessageId =
   | 'semantic-stat-semantic'
   | 'semantic-table-error'
   | 'semantic-untitled'
+  | 'server-start-failed'
   | 'server-status-running'
   | 'server-status-stopped'
   | 'startup-begin'

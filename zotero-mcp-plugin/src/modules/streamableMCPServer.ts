@@ -18,7 +18,7 @@ import {
   handleRemoveItemsFromCollection,
 } from './apiHandlers';
 import { UnifiedContentExtractor } from './unifiedContentExtractor';
-import { serializeToolResult } from './toolResult';
+import { isFailedResult, serializeToolResult } from './toolResult';
 import { SmartAnnotationExtractor } from './smartAnnotationExtractor';
 import { MCPSettingsService } from './mcpSettingsService';
 import { getSemanticSearchService, SemanticSearchService } from './semantic';
@@ -1302,7 +1302,8 @@ export class StreamableMCPServer {
   }
 
   private async handleToolCall(request: MCPRequest): Promise<MCPResponse> {
-    const { name, arguments: args } = request.params;
+    const name = request.params?.name;
+    const args = request.params?.arguments ?? {};
     
     try {
       let result;
@@ -1630,7 +1631,8 @@ export class StreamableMCPServer {
             type: "text",
             text: serializeToolResult(result)
           }
-        ]
+        ],
+        ...(isFailedResult(result) ? { isError: true } : {})
       });
 
     } catch (error) {

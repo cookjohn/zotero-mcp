@@ -391,3 +391,4 @@ semantic-untitled = Untitled
 semantic-table-error = Table init error: { $error }
 semantic-disabled = Semantic search is disabled in the plugin preferences.
 menu-find-similar = Find Similar Documents
+server-start-failed = The MCP server could not start on port { $port }. Is the port already in use?

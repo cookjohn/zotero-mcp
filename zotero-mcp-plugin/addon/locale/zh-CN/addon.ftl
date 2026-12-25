@@ -391,3 +391,4 @@ semantic-untitled = 无标题
 semantic-table-error = 表格初始化失败：{ $error }
 semantic-disabled = 语义搜索已在插件首选项中关闭。
 menu-find-similar = 查找相似文献
+server-start-failed = MCP 服务器无法在端口 { $port } 上启动，端口可能已被占用。

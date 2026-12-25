@@ -391,3 +391,4 @@ semantic-untitled = Sin título
 semantic-table-error = Error al iniciar la tabla: { $error }
 semantic-disabled = La búsqueda semántica está desactivada en las preferencias del complemento.
 menu-find-similar = Buscar documentos similares
+server-start-failed = No se pudo iniciar el servidor MCP en el puerto { $port }. ¿Está el puerto en uso?

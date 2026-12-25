@@ -407,6 +407,49 @@ function unregisterItemNotifier() {
   pendingAutoUpdateKeys.clear();
 }
 
+let serverRestartTimer: ReturnType<typeof setTimeout> | null = null;
+/** Set when the server could not start before a window existed to say so. */
+let serverStartError = false;
+
+function notifyServerStartFailure(): void {
+  serverStartError = false;
+  const win = Zotero.getMainWindow();
+  if (!win) return;
+  showNotification(
+    win,
+    getString("server-start-failed" as any, {
+      args: { port: String(serverPreferences.getPort()) },
+    } as any),
+  );
+}
+
+/**
+ * Apply changed server settings. Several can change at once, and the settings
+ * pane also starts and stops the server itself, so the restart is debounced.
+ */
+function scheduleServerRestart(attempt = 0): void {
+  if (serverRestartTimer) clearTimeout(serverRestartTimer);
+  serverRestartTimer = setTimeout(() => {
+    serverRestartTimer = null;
+    if (isShuttingDown) return;
+    if (httpServer.isServerRunning()) httpServer.stop();
+    if (!serverPreferences.isServerEnabled()) {
+      ztoolkit.log("[MCP Plugin] HTTP server disabled by user");
+      return;
+    }
+    const port = serverPreferences.getPort();
+    try {
+      httpServer.start(port);
+      ztoolkit.log(`[MCP Plugin] HTTP server restarted on port ${port}`);
+    } catch (error) {
+      ztoolkit.log(`[MCP Plugin] Error restarting HTTP server: ${error}`, "error");
+      // The old socket closes asynchronously and may still hold the port
+      if (attempt < 5) scheduleServerRestart(attempt + 1);
+      else notifyServerStartFailure();
+    }
+  }, 200);
+}
+
 async function onStartup() {
   // 进程诊断 - 检测当前运行在哪个进程中
   try {
@@ -461,33 +504,11 @@ async function onStartup() {
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
     ztoolkit.log(`[MCP Plugin] [STARTUP] Failed to start HTTP server: ${err.message}`, "error");
+    serverStartError = true;
   }
 
-  // 监听偏好设置变化
-  serverPreferences.addObserver(async (name) => {
-    if (isShuttingDown) return; // 关闭时不处理偏好变化
-    ztoolkit.log(`[MCP Plugin] Preference changed: ${name}`);
-
-    if (name === "extensions.zotero.zotero-mcp-plugin.mcp.server.port" || name === "extensions.zotero.zotero-mcp-plugin.mcp.server.enabled") {
-      try {
-        if (httpServer.isServerRunning()) {
-          httpServer.stop();
-          ztoolkit.log("[MCP Plugin] HTTP server stopped for restart");
-        }
-
-        if (serverPreferences.isServerEnabled()) {
-          const port = serverPreferences.getPort();
-          httpServer.start(port);
-          ztoolkit.log(`[MCP Plugin] HTTP server restarted on port ${port}`);
-        } else {
-          ztoolkit.log("[MCP Plugin] HTTP server disabled by user");
-        }
-      } catch (error) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        ztoolkit.log(`[MCP Plugin] Error handling preference change: ${err.message}`, "error");
-      }
-    }
-  });
+  // 端口、远程访问或开关变化时重启服务器
+  serverPreferences.addObserver(() => scheduleServerRestart());
 
   BasicExampleFactory.registerPrefs();
 
@@ -495,6 +516,7 @@ async function onStartup() {
     Zotero.getMainWindows().map((win) => onMainWindowLoad(win)),
   );
   ztoolkit.log("[MCP Plugin] [STARTUP] Main windows loaded");
+  if (serverStartError) notifyServerStartFailure();
 
   // Register item notifier for auto-update semantic index
   registerItemNotifier();

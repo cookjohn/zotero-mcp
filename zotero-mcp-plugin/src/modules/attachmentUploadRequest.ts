@@ -61,6 +61,15 @@ export function isUploadRequestLine(headerText: string): boolean {
   }
 }
 
+/**
+ * Types that say nothing about the file: curl and Python's urllib label any
+ * body as a form unless told otherwise. Zotero then detects the real type.
+ */
+const UNSPECIFIC_CONTENT_TYPES = [
+  "application/octet-stream",
+  "application/x-www-form-urlencoded",
+];
+
 export function isLoopbackHost(host: string | undefined): boolean {
   if (!host) return false;
   const h = host.replace(/^\[|\]$/g, "").toLowerCase();
@@ -215,7 +224,17 @@ export function validateUploadRequest(req: UploadRequest): UploadValidation {
     }
   }
 
-  const contentType = header(req.headerText, "Content-Type");
+  const contentType = header(req.headerText, "Content-Type")
+    ?.split(";")[0]
+    .trim()
+    .toLowerCase();
+  if (contentType === "multipart/form-data") {
+    return fail(
+      400,
+      "Bad Request",
+      "Send the raw file as the request body, not multipart/form-data",
+    );
+  }
   const title = req.query.get("title")?.trim() || undefined;
 
   return {
@@ -225,8 +244,8 @@ export function validateUploadRequest(req: UploadRequest): UploadValidation {
       fileName,
       title,
       contentType:
-        contentType && contentType !== "application/octet-stream"
-          ? contentType.split(";")[0].trim()
+        contentType && !UNSPECIFIC_CONTENT_TYPES.includes(contentType)
+          ? contentType
           : undefined,
       libraryID,
     },

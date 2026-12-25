@@ -6,12 +6,13 @@ const PREFS_PREFIX = config.prefsPrefix;
 const MCP_SERVER_PORT = `${PREFS_PREFIX}.mcp.server.port`;
 const MCP_SERVER_ENABLED = `${PREFS_PREFIX}.mcp.server.enabled`;
 const MCP_SERVER_ALLOW_REMOTE = `${PREFS_PREFIX}.mcp.server.allowRemote`;
+const SERVER_PREFS = [MCP_SERVER_ENABLED, MCP_SERVER_PORT, MCP_SERVER_ALLOW_REMOTE];
 
 type PreferenceObserver = (name: string) => void;
 
 class ServerPreferences {
   private observers: PreferenceObserver[] = [];
-  private observerID: symbol | null = null;
+  private observerIDs: symbol[] = [];
   private monitorInterval: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
@@ -167,7 +168,8 @@ class ServerPreferences {
       }
 
       // 确保返回有效的端口号
-      if (port === undefined || port === null || isNaN(Number(port))) {
+      const value = Number(port);
+      if (!port || !Number.isInteger(value) || value < 1 || value > 65535) {
         if (typeof Zotero !== "undefined" && Zotero.debug) {
           Zotero.debug(
             `[ServerPreferences] Port value invalid, using default: ${DEFAULT_PORT}`,
@@ -176,7 +178,7 @@ class ServerPreferences {
         return DEFAULT_PORT;
       }
 
-      return Number(port);
+      return value;
     } catch (error) {
       // 如果偏好设置系统还未初始化或发生错误，返回默认值
       if (typeof Zotero !== "undefined" && Zotero.debug) {
@@ -243,23 +245,20 @@ class ServerPreferences {
 
   private register(): void {
     try {
-      // Register observer for the enabled preference only
-      if (typeof ztoolkit !== 'undefined') {
-        ztoolkit.log(`[ServerPreferences] Registering observer for: ${MCP_SERVER_ENABLED}`);
-      }
-      
-      this.observerID = Zotero.Prefs.registerObserver(
-        MCP_SERVER_ENABLED,
-        (name: string) => {
-          if (typeof ztoolkit !== 'undefined') {
-            ztoolkit.log(`[ServerPreferences] Observer triggered for: ${name}`);
-          }
-          this.observers.forEach((observer) => observer(name));
-        },
-      );
-      
-      if (typeof ztoolkit !== 'undefined') {
-        ztoolkit.log(`[ServerPreferences] Observer registered with ID: ${this.observerID?.toString()}`);
+      // All three decide how the server listens, so each change restarts it
+      for (const pref of SERVER_PREFS) {
+        this.observerIDs.push(
+          Zotero.Prefs.registerObserver(
+            pref,
+            () => {
+              if (typeof ztoolkit !== 'undefined') {
+                ztoolkit.log(`[ServerPreferences] Observer triggered for: ${pref}`);
+              }
+              this.observers.forEach((observer) => observer(pref));
+            },
+            true,
+          ) as symbol,
+        );
       }
     } catch (error) {
       if (typeof ztoolkit !== 'undefined') {
@@ -276,10 +275,8 @@ class ServerPreferences {
       ztoolkit.log(`[ServerPreferences] Monitor interval cleared`);
     }
 
-    if (this.observerID) {
-      Zotero.Prefs.unregisterObserver(this.observerID);
-      this.observerID = null;
-    }
+    for (const id of this.observerIDs) Zotero.Prefs.unregisterObserver(id);
+    this.observerIDs = [];
     this.observers = [];
     ztoolkit.log(`[ServerPreferences] Unregistered`);
   }

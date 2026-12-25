@@ -354,6 +354,7 @@ export function registerSemanticSearchPrefObserver(): void {
     semanticPrefObserverID = Zotero.Prefs.registerObserver(
       PREF_SEMANTIC_ENABLED,
       () => applySemanticSearchPrefToWindows(),
+      true,
     );
     ztoolkit.log("[SemanticDialog] Preference observer registered");
   } catch (error) {

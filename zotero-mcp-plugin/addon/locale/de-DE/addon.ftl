@@ -391,3 +391,4 @@ semantic-untitled = Ohne Titel
 semantic-table-error = Tabelleninitialisierung fehlgeschlagen: { $error }
 semantic-disabled = Die semantische Suche ist in den Plugin-Einstellungen deaktiviert.
 menu-find-similar = Ähnliche Dokumente finden
+server-start-failed = MCP-Server konnte auf Port { $port } nicht starten. Wird der Port bereits verwendet?
