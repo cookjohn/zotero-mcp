@@ -40,7 +40,8 @@ describe("normalizePdfText", function () {
     const raw = pages(
       ...Array.from(
         { length: 6 },
-        (_, i) => `Journal of Tests\nBody of page ${"abcdef"[i]}.\n- ${i + 41} -`,
+        (_, i) =>
+          `Journal of Tests\nBody of page ${"abcdef"[i]}. ${"Findings and discussion. ".repeat(8)}\n- ${i + 41} -`,
       ),
     );
     const { text, pageStarts } = normalizePdfText(raw);
@@ -53,7 +54,8 @@ describe("normalizePdfText", function () {
     const raw = pages(
       ...Array.from(
         { length: 8 },
-        (_, i) => `${i % 2 ? "Smith et al." : "Short title"}\nBody ${"abcdefgh"[i]}.`,
+        (_, i) =>
+          `${i % 2 ? "Smith et al." : "Short title"}\nBody ${"abcdefgh"[i]}. ${"Findings and discussion. ".repeat(8)}`,
       ),
     );
     expect(normalizePdfText(raw).text).to.not.match(/Smith|Short title/);
@@ -74,6 +76,13 @@ describe("normalizePdfText", function () {
       ...Array.from({ length: 5 }, (_, i) => `a${i}x${"abcde"[i]}\nq${"abcde"[i]}\nNote\nr${"abcde"[i]}\nz${"abcde"[i]}`),
     );
     expect(normalizePdfText(middle).text.match(/Note/g)).to.have.length(5);
+  });
+
+  it("leaves forms alone whose pages all look the same", function () {
+    const raw = pages(
+      ...Array.from({ length: 6 }, (_, i) => `Record ${i + 3}\nName: none\nStatus ${i} ok`),
+    );
+    expect(normalizePdfText(raw).text.match(/Record \d/g)).to.have.length(6);
   });
 
   it("does not strip repeated lines from short documents", function () {

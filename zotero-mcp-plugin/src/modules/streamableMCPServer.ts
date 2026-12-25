@@ -522,7 +522,7 @@ export class StreamableMCPServer {
       {
         name: 'get_content',
         ...readOnly,
-        description: 'Get full-text content from PDFs, attachments, notes, and abstracts. May contain OCR artifacts. When user asks for complete text, provide it without summarization.',
+        description: 'Read the text of PDFs, EPUBs, web snapshots, text files, notes and abstracts. Long texts come in windows: when a result has nextOffset, repeat the call with that attachmentKey and offset to continue, or pass pages to read specific PDF pages. metadata.skippedAttachments lists attachments without text and the reason. When user asks for complete text, provide it without summarization.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -535,7 +535,7 @@ export class StreamableMCPServer {
             mode: {
               type: 'string',
               enum: ['minimal', 'preview', 'standard', 'complete'],
-              description: 'Content processing mode: minimal (500 chars, fastest), preview (1.5K chars, quick scan), standard (3K chars, balanced), complete (unlimited, complete content). Uses user default if not specified.'
+              description: 'How much to return per text, from its beginning: minimal (500 chars), preview (1.5K), standard (3K), complete (everything; texts over 300K chars are continued via nextOffset). Uses user default if not specified.'
             },
             include: {
               type: 'object',
@@ -544,34 +544,28 @@ export class StreamableMCPServer {
                 attachments: { type: 'boolean', default: true, description: 'Include other attachments content' },
                 notes: { type: 'boolean', default: true, description: 'Include notes content' },
                 abstract: { type: 'boolean', default: true, description: 'Include abstract' },
-                webpage: { type: 'boolean', default: false, description: 'Include webpage snapshots (auto-enabled in standard/complete modes)' }
+                webpage: { type: 'boolean', default: false, description: 'Include the webpage snapshot when attachments is false (auto-enabled in standard/complete modes)' }
               },
               description: 'Content types to include (only applies to itemKey)'
+            },
+            pages: {
+              type: 'string',
+              description: 'Read only these PDF pages, 1-based: "5" or "3-7". Counted from the first page of the file, not from printed page numbers. Not limited by mode.'
+            },
+            offset: {
+              type: 'number',
+              description: 'Character position to start at. Pass the nextOffset of the previous response to continue reading.'
+            },
+            limit: {
+              type: 'number',
+              description: 'Maximum characters per text for this request; overrides the mode length.'
             },
             contentControl: {
               type: 'object',
               properties: {
-                preserveOriginal: { type: 'boolean', default: true, description: 'Always preserve original text structure when processing' },
-                allowExtended: { type: 'boolean', default: false, description: 'Allow retrieving more content than mode default when important' },
-                expandIfImportant: { type: 'boolean', default: false, description: 'Expand content length for high-importance content' },
-                maxContentLength: { type: 'number', description: 'Override maximum content length for this request' },
-                prioritizeCompleteness: { type: 'boolean', default: false, description: 'Prioritize complete sentences/paragraphs over strict length limits' },
-                standardExpansion: {
-                  type: 'object',
-                  properties: {
-                    enabled: { type: 'boolean', default: false, description: 'Enable standard content expansion' },
-                    trigger: { 
-                      type: 'string', 
-                      enum: ['high_importance', 'user_query', 'context_needed'],
-                      default: 'high_importance',
-                      description: 'Trigger condition for standard expansion'
-                    },
-                    maxExpansionRatio: { type: 'number', default: 2.0, minimum: 1.0, maximum: 10.0, description: 'Maximum expansion ratio (1.0 = no expansion, 2.0 = double)' }
-                  },
-                  description: 'Smart expansion configuration'
-                }
+                maxContentLength: { type: 'number', description: 'Deprecated: use limit' }
               },
-              description: 'Advanced content control parameters to override mode defaults'
+              description: 'Deprecated: use limit, offset and pages'
             },
             format: { 
               type: 'string', 
@@ -1783,34 +1777,23 @@ export class StreamableMCPServer {
   }
 
   private async callGetContent(args: any): Promise<any> {
-    const { itemKey, attachmentKey, include, format, mode, contentControl, libraryID } = args;
+    const { itemKey, attachmentKey, include, format, mode, contentControl, offset, limit, pages, libraryID } = args;
     const extractor = new UnifiedContentExtractor();
-    
-    try {
-      let result;
-      
-      if (itemKey) {
-        // Get content from item with unified mode control and content control parameters
-        result = await extractor.getItemContent(itemKey, include || {}, mode, contentControl, libraryID);
-      } else if (attachmentKey) {
-        // Get content from specific attachment with unified mode control and content control parameters
-        result = await extractor.getAttachmentContent(attachmentKey, mode, contentControl, libraryID);
-      } else {
-        throw new Error('Either itemKey or attachmentKey must be provided');
-      }
-      
-      // Apply format conversion if requested
-      if (format === 'text' && itemKey) {
-        return extractor.convertToText(result);
-      } else if (format === 'text' && attachmentKey) {
-        return result?.content || '';
-      }
-      
-      return result;
-    } catch (error) {
-      ztoolkit.log(`[StreamableMCP] Error in callGetContent: ${error}`, 'error');
-      throw error;
-    }
+    // Some clients send numbers as strings; NaN is rejected by the extractor.
+    const toNumber = (value: unknown) =>
+      value === undefined || value === null || value === '' ? undefined : Number(value);
+    const request = {
+      include,
+      mode,
+      offset: toNumber(offset),
+      limit: toNumber(limit) ?? toNumber(contentControl?.maxContentLength),
+      pages: pages ?? undefined,
+      libraryID,
+    };
+    const result = itemKey
+      ? await extractor.getItemContent(itemKey, request)
+      : await extractor.getAttachmentContent(attachmentKey, request);
+    return format === 'text' ? extractor.convertToText(result) : result;
   }
 
   private async callGetCollections(args: any): Promise<any> {

@@ -41,6 +41,8 @@ const FURNITURE_DEPTH = 2;
 const FURNITURE_MAX_LENGTH = 100;
 const FURNITURE_MIN_PAGES = 3;
 const FURNITURE_MIN_SHARE = 0.3;
+/** Forms and records repeat the same lines on every page; those are content. */
+const FURNITURE_MAX_REMOVED = 0.15;
 
 function cleanLine(line: string): string {
   const spaced = line
@@ -84,8 +86,16 @@ function dropBlankEdges(lines: string[]): void {
   while (lines.at(-1) === "") lines.pop();
 }
 
-/** Remove repeated edge lines in place, from the outside in. */
-function stripFurniture(pages: string[][]): void {
+function textLength(pages: string[][]): number {
+  return pages.reduce(
+    (sum, lines) => sum + lines.reduce((n, line) => n + line.length, 0),
+    0,
+  );
+}
+
+/** Remove repeated edge lines, from the outside in. */
+function stripFurniture(original: string[][]): string[][] {
+  const pages = original.map((lines) => [...lines]);
   const threshold = Math.max(
     FURNITURE_MIN_PAGES,
     pages.filter((lines) => lines.length > 0).length * FURNITURE_MIN_SHARE,
@@ -108,20 +118,23 @@ function stripFurniture(pages: string[][]): void {
       });
     }
   }
+  const before = textLength(original);
+  return before - textLength(pages) > before * FURNITURE_MAX_REMOVED
+    ? original
+    : pages;
 }
 
 export function normalizePdfText(raw: string): NormalizedPdfText {
   if (!raw || typeof raw !== "string") return { text: "", pageStarts: [] };
 
-  const pages = raw
+  const cleaned = raw
     .replace(/\r\n?/g, "\n")
     // Words hyphenated across printed lines (OCR output keeps these).
     .replace(/(\p{Ll})-\n(?=\p{Ll})/gu, "$1")
     .split("\f")
     .map((page) => tidyBlankLines(page.split("\n").map(cleanLine)));
-  pages.forEach(dropBlankEdges);
-
-  stripFurniture(pages);
+  cleaned.forEach(dropBlankEdges);
+  const pages = stripFurniture(cleaned);
 
   let text = "";
   const pageStarts: number[] = [];

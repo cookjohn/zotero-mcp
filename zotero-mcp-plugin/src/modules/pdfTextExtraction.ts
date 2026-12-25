@@ -41,7 +41,8 @@ export interface PdfWorkerLike {
   terminate(): void;
 }
 
-async function isCacheComplete(attachment: any): Promise<boolean> {
+/** Whether Zotero indexed the whole attachment rather than its first pages. */
+export async function isZoteroTextComplete(attachment: any): Promise<boolean> {
   const fulltext = Zotero?.Fulltext;
   try {
     // Preferred: Zotero's own notion of "fully indexed", which accounts for
@@ -138,7 +139,7 @@ export async function extractPdfText(
   const attachmentLabel = attachment?.key ?? "attachment";
   const ocr = options.ocr === null ? null : (options.ocr ?? getOcrService());
   const cachedText = await readZoteroCachedFulltext(attachment);
-  const cacheComplete = cachedText ? await isCacheComplete(attachment) : false;
+  const cacheComplete = cachedText ? await isZoteroTextComplete(attachment) : false;
   const filePath = options.filePath ?? null;
 
   let workerText: string | null = null;
@@ -190,6 +191,16 @@ export async function extractPdfText(
       "missing_source",
       attachmentLabel,
       `PDF attachment ${attachmentLabel} has neither a readable file path nor a Zotero full-text cache`,
+    );
+  }
+
+  // The decision carries a placeholder sentence; never pass it on as content.
+  if (decision.source === "pdf_worker_timeout") {
+    throw new PdfTextExtractionError(
+      "extraction_failed",
+      attachmentLabel,
+      `PDF attachment ${attachmentLabel} could not be extracted: ${workerError}. ` +
+        `Raise the PDF timeout or index the file in Zotero first.`,
     );
   }
 

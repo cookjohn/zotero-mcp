@@ -319,6 +319,38 @@ export class MCPSettingsService {
   }
 
   /**
+   * Content limits of a mode; without a mode, those of the user's setting.
+   * Unknown modes behave like "standard".
+   */
+  static getContentLimits(mode?: string): {
+    mode: string;
+    maxContentLength: number;
+    maxAttachments: number;
+    maxNotes: number;
+    includeWebpage: boolean;
+  } {
+    const requested = mode || this.get('content.mode');
+    const preset = this.UNIFIED_MODES[requested as keyof typeof this.UNIFIED_MODES];
+    const limits =
+      preset ??
+      (requested === 'custom'
+        ? {
+            maxContentLength: this.get('custom.maxContentLength'),
+            maxAttachments: this.get('custom.maxAttachments'),
+            maxNotes: this.get('custom.maxNotes'),
+            includeWebpage: this.get('custom.includeWebpage'),
+          }
+        : this.UNIFIED_MODES.standard);
+    return {
+      mode: preset || requested === 'custom' ? requested : 'standard',
+      maxContentLength: Number(limits.maxContentLength),
+      maxAttachments: Number(limits.maxAttachments),
+      maxNotes: Number(limits.maxNotes),
+      includeWebpage: Boolean(limits.includeWebpage),
+    };
+  }
+
+  /**
    * Apply a content mode configuration
    */
   static applyMode(modeName: string): void {
