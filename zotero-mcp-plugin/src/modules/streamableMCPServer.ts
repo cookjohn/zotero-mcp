@@ -333,7 +333,7 @@ export class StreamableMCPServer {
       {
         name: 'search_library',
         ...readOnly,
-        description: 'Search the Zotero library with advanced parameters, boolean operators, relevance scoring, and pagination. Results are from user\'s personal library. Use itemKey with get_content for full text. To find standalone PDFs without metadata, use itemType="attachment" with includeAttachments="true".',
+        description: 'Search the Zotero library. All given conditions must match. Results are paginated; pagination.total is the number of matches. Use the returned key as itemKey with get_content for full text. To find standalone PDFs without metadata, use itemType="attachment".',
         inputSchema: {
           type: 'object',
           properties: {
@@ -348,8 +348,20 @@ export class StreamableMCPServer {
               enum: ['contains', 'exact', 'startsWith', 'endsWith', 'regex'],
               description: 'Title search operator'
             },
-            yearRange: { type: 'string', description: 'Year range (e.g., "2020-2023")' },
-            fulltext: { type: 'string', description: 'Full-text search in attachments and notes' },
+            creator: { type: 'string', description: 'Author or editor name contains this text' },
+            tags: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Filter by tags'
+            },
+            tagMode: {
+              type: 'string',
+              enum: ['any', 'all', 'none'],
+              description: 'Whether any (default), all or none of the tags must be present'
+            },
+            collection: { type: 'string', description: 'Only items filed directly in the collection with this key' },
+            yearRange: { type: 'string', description: 'Years, e.g. "2020-2023", "2020-", "-2023" or "2020". Items without a date are left out.' },
+            fulltext: { type: 'string', description: 'Text to find in attachments and notes, combined with the other conditions' },
             fulltextMode: {
               type: 'string',
               enum: ['attachment', 'note', 'both'],
@@ -358,7 +370,7 @@ export class StreamableMCPServer {
             fulltextOperator: {
               type: 'string',
               enum: ['contains', 'exact', 'regex'],
-              description: 'Full-text search operator (default: contains)'
+              description: 'contains: the phrase anywhere (default); exact: the phrase as whole words; regex: a regular expression'
             },
             itemType: {
               type: 'string',
@@ -367,7 +379,7 @@ export class StreamableMCPServer {
             includeAttachments: {
               type: 'string',
               enum: ['true', 'false'],
-              description: 'Include standalone attachment items (e.g., PDFs without parent item) in results. Must be "true" when itemType is "attachment". Default: false.'
+              description: 'Include standalone attachment items (e.g., PDFs without parent item) in results. Not needed with itemType="attachment". Default: false.'
             },
             mode: {
               type: 'string',
@@ -377,8 +389,13 @@ export class StreamableMCPServer {
             relevanceScoring: { type: 'boolean', description: 'Enable relevance scoring' },
             sort: {
               type: 'string',
-              enum: ['relevance', 'date', 'title', 'year'],
-              description: 'Sort order'
+              enum: ['relevance', 'date', 'title', 'year', 'creator', 'dateAdded', 'dateModified'],
+              description: 'Sort field (default: dateAdded)'
+            },
+            direction: {
+              type: 'string',
+              enum: ['asc', 'desc'],
+              description: 'Default: asc for title and creator, desc (newest or best first) otherwise'
             },
             limit: { type: 'number', description: 'Maximum results to return (overrides mode default)' },
             offset: { type: 'number', description: 'Pagination offset' },

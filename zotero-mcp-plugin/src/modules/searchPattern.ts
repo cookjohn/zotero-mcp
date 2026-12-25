@@ -45,6 +45,7 @@ export function findMatches(
   const matches: TextMatch[] = [];
   let count = 0;
   for (const found of text.matchAll(pattern)) {
+    if (!found[0]) continue; // A regex such as "x*" also matches nothing
     count++;
     if (matches.length >= maxDetails) continue;
     const end = found.index + found[0].length;
