@@ -31,7 +31,7 @@ describe("VectorStore.searchCachedContent", function () {
   });
 
   const keys = async (query: string, options = {}) =>
-    (await store.searchCachedContent(query, options)).map((hit: any) => hit.itemKey);
+    (await store.searchCachedContent(query, options)).results.map((hit: any) => hit.itemKey);
 
   it("finds phrases in content indexed with spaces inside CJK words", async function () {
     expect(await keys("深度学习")).to.deep.equal(["OLD", "NEW"]);
@@ -42,6 +42,15 @@ describe("VectorStore.searchCachedContent", function () {
   it("matches Latin phrases across line breaks and respects case", async function () {
     expect(await keys("machine learning")).to.deep.equal(["LATIN"]);
     expect(await keys("machine learning", { caseSensitive: true })).to.deep.equal([]);
+  });
+
+  it("ranks all matches, not just the first ones in the table", async function () {
+    const insert = database.prepare("INSERT INTO content_cache VALUES (?, ?)");
+    for (let i = 0; i < 300; i++) insert.run(`A${String(i).padStart(3, "0")}`, "one entropy");
+    insert.run("ZLAST", "entropy, entropy and entropy");
+    const { total, results } = await store.searchCachedContent("entropy", { limit: 2 });
+    expect(total).to.equal(301);
+    expect(results.map((hit: any) => [hit.itemKey, hit.matchCount])).to.deep.equal([["ZLAST", 3], ["A000", 1]]);
   });
 
   it("treats LIKE wildcards literally", async function () {

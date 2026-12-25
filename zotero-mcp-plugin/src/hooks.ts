@@ -123,6 +123,7 @@ async function processPendingAutoUpdates() {
     await semanticService.buildIndex({
       itemKeys: keysToUpdate,
       rebuild: false,  // Only add new indexes, don't clear existing data
+      stopOnError: true,
       onProgress: (progress) => {
         ztoolkit.log(`[MCP Plugin] Auto-update progress: ${progress.processed}/${progress.total}`);
       }
@@ -170,7 +171,8 @@ async function handleItemsDeleted(itemIds: number[], extraData: any) {
     if (extraData) {
       for (const id of itemIds) {
         const oldData = extraData[id];
-        if (oldData?.key) {
+        // Only the user's own library is indexed
+        if (oldData?.key && (oldData.libraryID ?? Zotero.Libraries.userLibraryID) === Zotero.Libraries.userLibraryID) {
           itemKeys.push(oldData.key);
         }
       }
@@ -213,20 +215,21 @@ function registerItemNotifier() {
       // Don't process during shutdown
       if (isShuttingDown) return;
 
-      // Don't process during auto-indexing (prevent loops)
-      if (isAutoIndexing) return;
-
       // Only process item events
       if (type !== 'item') return;
 
-      // Check if semantic search and auto-update are enabled
       const semanticOn = Zotero.Prefs.get(PREF_SEMANTIC_ENABLED, true);
       if (semanticOn === false) return;
-      const enabled = Zotero.Prefs.get(PREF_SEMANTIC_AUTO_UPDATE, true);
-      if (!enabled) return;
 
       // Only process add and delete events (not modify - to avoid loops)
       if (event !== 'add' && event !== 'delete') return;
+
+      // Erased items leave the index even without automatic updates
+      if (event === 'add') {
+        // Don't process during auto-indexing (prevent loops)
+        if (isAutoIndexing) return;
+        if (!Zotero.Prefs.get(PREF_SEMANTIC_AUTO_UPDATE, true)) return;
+      }
 
       ztoolkit.log(`[MCP Plugin] Item notifier: event=${event}, type=${type}, ids=${ids.length}`);
 
@@ -348,12 +351,6 @@ async function triggerAutoIndexBuild() {
       ztoolkit.log("[MCP Plugin] An index build is already in flight, skipping");
       return;
     }
-    const stats = await semanticService.getStats();
-    if (stats.indexProgress.status === 'indexing') {
-      ztoolkit.log("[MCP Plugin] Indexing already in progress, skipping");
-      return;
-    }
-
     // Set flag to prevent recursive calls during indexing
     isAutoIndexing = true;
 
@@ -361,6 +358,7 @@ async function triggerAutoIndexBuild() {
     ztoolkit.log("[MCP Plugin] Starting auto index build for unindexed items...");
     semanticService.buildIndex({
       rebuild: false,  // Only index items that haven't been indexed
+      stopOnError: true,
       onProgress: (progress) => {
         if (progress.processed % 10 === 0) {
           ztoolkit.log(`[MCP Plugin] Auto index progress: ${progress.processed}/${progress.total}`);
@@ -630,7 +628,7 @@ async function onShutdown(): Promise<void> {
     ztoolkit.log("[MCP Plugin] [SHUTDOWN 5/7] Stopping semantic search service...");
     const { getSemanticSearchService, resetSemanticSearchService } = require("./modules/semantic");
     const semanticService = getSemanticSearchService();
-    semanticService.abortIndex();
+    semanticService.suspendIndex();
     semanticService.destroy();
     resetSemanticSearchService();
     ztoolkit.log("[MCP Plugin] [SHUTDOWN 5/7] Done");
@@ -1047,6 +1045,41 @@ function getAllItemIDsFromCollection(collection: any): number[] {
 }
 
 /**
+ * Run an index build started from a menu and tell the user how it ended.
+ * There is nothing in the main window to resume a build with, so it ends when
+ * the API fails; the items left over are picked up by the next build.
+ */
+async function runMenuBuild(
+  win: _ZoteroTypes.MainWindow,
+  options: { itemKeys?: string[]; rebuild?: boolean },
+  name?: string,
+) {
+  const label = name ? `${name} ` : "";
+  try {
+    const { getSemanticSearchService } = await import("./modules/semantic");
+    const result = await getSemanticSearchService().buildIndex({ ...options, stopOnError: true });
+    const count = `${label}(${result.processed}/${result.total})`;
+    ztoolkit.log(`[MCP Plugin] Index build ended: ${result.status} ${count}`);
+    if (result.status === "busy") {
+      showNotification(win, getString("menu-semantic-index-busy" as any));
+    } else if (result.status === "error") {
+      showNotification(win, `${getString("menu-semantic-index-error" as any)}: ${count} ${result.error}`);
+    } else if (result.status === "aborted") {
+      showNotification(win, `${getString("pref-semantic-index-aborted" as any)}: ${count}`);
+    } else {
+      const failed = result.failedCount
+        ? `, ${result.failedCount} ${getString("pref-semantic-index-failed-items" as any)}`
+        : "";
+      showNotification(win, `${getString("menu-semantic-index-completed" as any)}: ${count}${failed}`);
+    }
+  } catch (error) {
+    ztoolkit.log(`[MCP Plugin] Index build failed: ${error}`, "error");
+    showNotification(win, `${getString("menu-semantic-index-error" as any)}: ${label}${error}`);
+  }
+  refreshSemanticColumn();
+}
+
+/**
  * Handle indexing a collection
  * @param rebuild If true, rebuild index for all items (even if already indexed)
  */
@@ -1090,42 +1123,12 @@ async function handleIndexCollection(win: _ZoteroTypes.MainWindow, rebuild: bool
 
     ztoolkit.log(`[MCP Plugin] ${rebuild ? 'Rebuilding' : 'Building'} index for ${itemKeys.length} items from collection "${collection.name}"`);
 
-    // Import and use semantic search service
-    const { getSemanticSearchService } = await import("./modules/semantic");
-    const semanticService = getSemanticSearchService();
-    await semanticService.initialize();
-
     // Show starting notification
     const startMessage = `${getString("menu-semantic-index-started" as any) || "Semantic indexing started"}: ${collection.name} (${itemKeys.length})`;
     showNotification(win, startMessage);
 
     // Build index for collection items
-    semanticService.buildIndex({
-      itemKeys,
-      rebuild,
-      onProgress: (progress) => {
-        ztoolkit.log(`[MCP Plugin] Index progress: ${progress.processed}/${progress.total}`);
-      }
-    }).then((result) => {
-      if (result.status === 'busy') {
-        ztoolkit.log(`[MCP Plugin] Collection indexing skipped: another build is running`);
-        showNotification(win, getString("menu-semantic-index-busy" as any) || "An index build is already running, please wait for it to finish");
-        return;
-      }
-      ztoolkit.log(`[MCP Plugin] Collection indexing completed: ${result.processed}/${result.total} items`);
-      // Refresh semantic column to show updated status
-      refreshSemanticColumn();
-      // Show success notification
-      const completedMsg = `${getString("menu-semantic-index-completed" as any) || "Indexing completed"}: ${collection.name} (${result.processed}/${result.total})`;
-      showNotification(win, completedMsg);
-    }).catch((error) => {
-      ztoolkit.log(`[MCP Plugin] Collection indexing failed: ${error}`, "error");
-      // Refresh column anyway to show current status
-      refreshSemanticColumn();
-      // Show error notification
-      const errorMsg = `${getString("menu-semantic-index-error" as any) || "Indexing failed"}: ${error.message || error}`;
-      showNotification(win, errorMsg);
-    });
+    runMenuBuild(win, { itemKeys, rebuild }, collection.name);
 
   } catch (error) {
     ztoolkit.log(`[MCP Plugin] Error handling collection index: ${error}`, "error");
@@ -1305,41 +1308,11 @@ async function handleIndexSelected(win: _ZoteroTypes.MainWindow) {
 
     ztoolkit.log(`[MCP Plugin] Indexing ${itemKeys.length} selected items...`);
 
-    // Import and use semantic search service
-    const { getSemanticSearchService } = await import("./modules/semantic");
-    const semanticService = getSemanticSearchService();
-    await semanticService.initialize();
-
     // Show starting notification
     showNotification(win, `${getString("menu-semantic-index-started" as any) || "Semantic indexing started"}: ${itemKeys.length} ${getString("menu-semantic-items" as any) || "items"}`);
 
     // Build index for selected items
-    semanticService.buildIndex({
-      itemKeys,
-      rebuild: false,
-      onProgress: (progress) => {
-        ztoolkit.log(`[MCP Plugin] Index progress: ${progress.processed}/${progress.total}`);
-      }
-    }).then((result) => {
-      if (result.status === 'busy') {
-        ztoolkit.log(`[MCP Plugin] Indexing skipped: another build is running`);
-        showNotification(win, getString("menu-semantic-index-busy" as any) || "An index build is already running, please wait for it to finish");
-        return;
-      }
-      ztoolkit.log(`[MCP Plugin] Indexing completed: ${result.processed}/${result.total} items`);
-      // Refresh semantic column to show updated status
-      refreshSemanticColumn();
-      // Show success notification
-      const completedMsg = `${getString("menu-semantic-index-completed" as any) || "Indexing completed"}: ${result.processed}/${result.total} ${getString("menu-semantic-items" as any) || "items"}`;
-      showNotification(win, completedMsg);
-    }).catch((error) => {
-      ztoolkit.log(`[MCP Plugin] Indexing failed: ${error}`, "error");
-      // Refresh column anyway to show current status
-      refreshSemanticColumn();
-      // Show error notification
-      const errorMsg = `${getString("menu-semantic-index-error" as any) || "Indexing failed"}: ${error.message || error}`;
-      showNotification(win, errorMsg);
-    });
+    runMenuBuild(win, { itemKeys });
 
   } catch (error) {
     ztoolkit.log(`[MCP Plugin] Error handling index selected: ${error}`, "error");
@@ -1354,40 +1327,11 @@ async function handleIndexAll(win: _ZoteroTypes.MainWindow) {
   try {
     ztoolkit.log("[MCP Plugin] Indexing all items...");
 
-    // Import and use semantic search service
-    const { getSemanticSearchService } = await import("./modules/semantic");
-    const semanticService = getSemanticSearchService();
-    await semanticService.initialize();
-
     // Show starting notification
     showNotification(win, getString("menu-semantic-index-started" as any) || "Semantic indexing started");
 
     // Build index for all items
-    semanticService.buildIndex({
-      rebuild: false,
-      onProgress: (progress) => {
-        ztoolkit.log(`[MCP Plugin] Index progress: ${progress.processed}/${progress.total}`);
-      }
-    }).then((result) => {
-      if (result.status === 'busy') {
-        ztoolkit.log(`[MCP Plugin] Indexing skipped: another build is running`);
-        showNotification(win, getString("menu-semantic-index-busy" as any) || "An index build is already running, please wait for it to finish");
-        return;
-      }
-      ztoolkit.log(`[MCP Plugin] Indexing completed: ${result.processed}/${result.total} items`);
-      // Refresh semantic column to show updated status
-      refreshSemanticColumn();
-      // Show success notification
-      const completedMsg = `${getString("menu-semantic-index-completed" as any) || "Indexing completed"}: ${result.processed}/${result.total} ${getString("menu-semantic-items" as any) || "items"}`;
-      showNotification(win, completedMsg);
-    }).catch((error) => {
-      ztoolkit.log(`[MCP Plugin] Indexing failed: ${error}`, "error");
-      // Refresh column anyway to show current status
-      refreshSemanticColumn();
-      // Show error notification
-      const errorMsg = `${getString("menu-semantic-index-error" as any) || "Indexing failed"}: ${error.message || error}`;
-      showNotification(win, errorMsg);
-    });
+    runMenuBuild(win, {});
 
   } catch (error) {
     ztoolkit.log(`[MCP Plugin] Error handling index all: ${error}`, "error");

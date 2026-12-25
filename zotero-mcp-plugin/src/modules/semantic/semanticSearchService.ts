@@ -9,9 +9,12 @@
  */
 
 import { getEmbeddingService, EmbeddingService, EmbeddingAPIError, EmbeddingErrorType } from './embeddingService';
-import { getVectorStore, VectorStore, SearchResult } from './vectorStore';
+import { getVectorStore, VectorStore, IndexMismatchError, type IndexRecord } from './vectorStore';
 import { getTextChunker, TextChunker } from './textChunker';
-import { bestHitPerItem, groupHitsByItem } from './similarResults';
+import { groupHitsByItem } from './similarResults';
+import { NO_ATTACHMENTS, compareAttachmentState, formatAttachmentState, type AttachmentState } from './attachmentState';
+import { isSameModel } from './modelName';
+import { openLibrary } from '../libraryId';
 import { limitPdfText, PDF_LIMIT_PREF } from './fullTextLimit';
 import { TextFormatter } from '../textFormatter';
 import { PDFProcessor } from '../pdfProcessor';
@@ -21,6 +24,10 @@ import { summarizeExtractionOutcomes, type AttachmentExtractionOutcome } from '.
 
 declare let Zotero: any;
 declare let ztoolkit: ZToolkit;
+declare let IOUtils: any;
+
+// Items indexed at the same time, each with its own PDF worker
+const CONCURRENCY = 5;
 
 // Preference key for persisting index progress
 const PREF_INDEX_PROGRESS = 'extensions.zotero.zotero-mcp-plugin.semantic.indexProgress';
@@ -59,8 +66,23 @@ export interface IndexProgress {
   errorRetryable?: boolean;        // Whether the error can be retried
   startTime?: number;
   estimatedRemaining?: number;
-  failedCount?: number;            // Number of failed items
+  failedCount?: number;            // Items that failed in this build
 }
+
+export interface BuildIndexOptions {
+  /** Only these items; all items of the library by default */
+  itemKeys?: string[];
+  /** Index again what is already indexed */
+  rebuild?: boolean;
+  /**
+   * End the build when the API fails. By default the build waits, which only
+   * makes sense where the user can see it and resume it.
+   */
+  stopOnError?: boolean;
+  onProgress?: (progress: IndexProgress) => void;
+}
+
+type FailureType = EmbeddingErrorType | 'extraction';
 
 export interface SemanticServiceStats {
   indexStats: {
@@ -105,7 +127,7 @@ export class SemanticSearchService {
 
   // Error handling
   private _onErrorCallback?: (error: EmbeddingAPIError) => void;
-  private _failedItems: Map<string, { error: string; errorType: EmbeddingErrorType; timestamp: number }> = new Map();
+  private _failedItems: Map<string, { error: string; errorType: FailureType; timestamp: number }> = new Map();
 
   constructor() {
     ztoolkit.log(`[SemanticSearch] Constructor called`);
@@ -146,6 +168,7 @@ export class SemanticSearchService {
 
     } catch (error) {
       ztoolkit.log(`[SemanticSearch] Initialization failed: ${error}`, 'error');
+      this.initPromise = null; // try again on the next call
       throw error;
     }
   }
@@ -180,12 +203,12 @@ export class SemanticSearchService {
   /**
    * Save index progress to preferences
    */
-  private saveIndexProgress(): void {
+  private saveIndexProgress(status = this.indexProgress.status): void {
     try {
       const toSave = {
         total: this.indexProgress.total,
         processed: this.indexProgress.processed,
-        status: this.indexProgress.status,
+        status,
         currentItem: this.indexProgress.currentItem,
         startTime: this.indexProgress.startTime,
         estimatedRemaining: this.indexProgress.estimatedRemaining
@@ -229,22 +252,23 @@ export class SemanticSearchService {
     ztoolkit.log(`[SemanticSearch] Searching: "${query.substring(0, 50)}..."`);
 
     try {
+      await this.checkIndexModel();
+
       // 1. Generate query embedding (isQuery=true for BGE instruction prefix)
       ztoolkit.log(`[SemanticSearch] Step 1: Generating query embedding...`);
       const queryEmbedding = await this.embeddingService.embed(query, 'auto', true);
       ztoolkit.log(`[SemanticSearch] Query embedding: lang=${queryEmbedding.language}, dims=${queryEmbedding.dimensions}`);
 
-      // 2. Vector search - use detected language when language option is 'all' for better performance
-      // This significantly reduces search space (up to 50% reduction)
-      const searchLanguage = language === 'all' ? queryEmbedding.language : language;
+      // 2. Vector search
       const maxChunksPerItem = 3;
-      ztoolkit.log(`[SemanticSearch] Step 2: Vector search (topK=${topK}, minScore=${minScore}, lang=${searchLanguage})...`);
+      ztoolkit.log(`[SemanticSearch] Step 2: Vector search (topK=${topK}, minScore=${minScore}, lang=${language})...`);
       const hits = await this.vectorStore.search(queryEmbedding.embedding, {
         topK: topK * maxChunksPerItem,
         maxChunksPerItem,
-        language: searchLanguage,
+        language,
         itemKeys,
-        minScore
+        minScore,
+        accept: await this.getVisibilityFilter()
       });
       const itemGroups = groupHitsByItem(hits).slice(0, topK);
       ztoolkit.log(`[SemanticSearch] Step 3: Aggregated into ${itemGroups.length} unique items`);
@@ -290,37 +314,21 @@ export class SemanticSearchService {
       const itemVectors = await this.vectorStore.getItemVectors(itemKey);
 
       if (itemVectors.length === 0) {
-        ztoolkit.log(`[SemanticSearch] Item ${itemKey} not indexed`);
-        return [];
+        throw new Error(
+          `Item ${itemKey} is not in the semantic index. Check the item key, or index the item in Zotero first.`
+        );
       }
 
       // Use first chunk vector as query (or could average all)
       const queryVector = itemVectors[0].vector;
 
-      // Search returns chunk-level hits and the source item's own chunks lead
-      // the ranking, so `topK + 1` candidates got filtered down to nothing
-      // (#108). Over-fetch, then keep the best chunk per item.
-      const maxCandidates = Math.max(topK * 8, (topK + itemVectors.length) * 2);
-      let candidateLimit = Math.min(
-        maxCandidates,
-        Math.max(topK * 2, topK + itemVectors.length + 1)
-      );
-      let matches: SearchResult[] = [];
-      for (;;) {
-        const results = await this.vectorStore.search(queryVector, {
-          topK: candidateLimit,
-          minScore
-        });
-        matches = bestHitPerItem(results, itemKey).slice(0, topK);
-        if (
-          matches.length >= topK ||
-          results.length < candidateLimit ||
-          candidateLimit >= maxCandidates
-        ) {
-          break;
-        }
-        candidateLimit = Math.min(candidateLimit * 2, maxCandidates);
-      }
+      const isVisible = await this.getVisibilityFilter();
+      const matches = await this.vectorStore.search(queryVector, {
+        topK,
+        maxChunksPerItem: 1,
+        minScore,
+        accept: key => key !== itemKey && isVisible(key)
+      });
 
       // Map results
       const filteredResults = matches.map(r => ({
@@ -350,14 +358,10 @@ export class SemanticSearchService {
   /**
    * Build or update the semantic index
    */
-  async buildIndex(options: {
-    itemKeys?: string[];
-    rebuild?: boolean;
-    onProgress?: (progress: IndexProgress) => void;
-  } = {}): Promise<IndexProgress> {
+  async buildIndex(options: BuildIndexOptions = {}): Promise<IndexProgress> {
     await this.initialize();
 
-    const { itemKeys, rebuild = false, onProgress } = options;
+    const { itemKeys, rebuild = false, stopOnError = false, onProgress } = options;
 
     if (this._buildActive) {
       ztoolkit.log('[SemanticSearch] buildIndex already running, ignoring duplicate call', 'warn');
@@ -377,267 +381,58 @@ export class SemanticSearchService {
         total: 0,
         processed: 0,
         status: 'indexing',
-        startTime: Date.now()
+        startTime: Date.now(),
+        failedCount: 0
       };
 
-      // Check for dimension mismatch before indexing (unless rebuild)
-      if (!rebuild) {
-        const dimensionCheck = await this.checkDimensionCompatibility();
-        if (!dimensionCheck.compatible) {
-          ztoolkit.log(`[SemanticSearch] Dimension mismatch detected: stored=${dimensionCheck.storedDimensions}, current=${dimensionCheck.currentDimensions}`, 'warn');
-          this.indexProgress.status = 'error';
-          this.indexProgress.error = dimensionCheck.message;
-          this.indexProgress.errorType = 'config';
-          this.indexProgress.errorRetryable = false;
-          onProgress?.(this.indexProgress);
-          return this.indexProgress;
-        }
-      }
+      let items = itemKeys ? await this.getItemsByKeys(itemKeys) : await this.getItemsWithContent();
+      const candidates = items.length;
 
-      // Get items to index
-      let items: any[];
-      if (itemKeys && itemKeys.length > 0) {
-        items = await this.getItemsByKeys(itemKeys);
-      } else {
-        items = await this.getItemsWithContent();
-      }
-
-      const totalLibraryItems = items.length;
-      ztoolkit.log(`[SemanticSearch] Library items fetched: ${totalLibraryItems}`);
-
-      // Filter already indexed items (unless rebuild). #100: an item that
-      // was indexed before its PDF arrived must be re-selected, so compare
-      // stored change-detection timestamps instead of bare membership.
-      if (!rebuild) {
-        const statusMap = await this.vectorStore.getIndexStatusMap();
-        const indexedCount = statusMap.size;
-        const toIndex: any[] = [];
-        for (const item of items) {
-          const st = statusMap.get(item.key);
-          if (!st) { toIndex.push(item); continue; }
-          // Known-failed items stay excluded until Retry Failed clears them
-          if (st.contentHash && st.contentHash.startsWith('failed:')) continue;
-          const current = await this.getItemTimestamps(item);
-          // NULL and '' both mean "no attachment seen at index time" — do
-          // NOT reuse needsReindexByTimestamp here, its !attachmentModified
-          // rule would re-select every attachment-less item forever
-          if ((st.itemModified || '') !== current.itemModified ||
-              (st.attachmentModified || '') !== current.attachmentModified) {
-            // Invalidate the cached content: it predates the change (e.g.
-            // abstract-only, cached before the PDF existed) and its hash
-            // matches the stored index hash, so the cached-content
-            // short-circuit in indexItemWithProcessor would otherwise just
-            // refresh timestamps and never re-extract
-            await this.vectorStore.deleteCachedContent(item.key);
-            toIndex.push(item);
-          }
-        }
-        items = toIndex;
-        ztoolkit.log(`[SemanticSearch] Items: library=${totalLibraryItems}, indexed=${indexedCount}, toIndex=${items.length}`);
-      } else {
-        // For rebuild: clear all existing index data first
-        ztoolkit.log(`[SemanticSearch] Rebuild mode: clearing existing index data...`);
-
-        // Get stats before clear for verification
-        const statsBefore = await this.vectorStore.getStats();
-        ztoolkit.log(`[SemanticSearch] Before clear: ${statsBefore.totalVectors} vectors, ${statsBefore.totalItems} items`);
-
+      if (rebuild && !itemKeys) {
+        // Everything goes, so first make sure that new vectors can be made
+        await this.embeddingService.embed('test', 'en');
         await this.vectorStore.clear();
-
-        // Verify clear worked
-        const statsAfter = await this.vectorStore.getStats();
-        ztoolkit.log(`[SemanticSearch] After clear: ${statsAfter.totalVectors} vectors, ${statsAfter.totalItems} items`);
-
-        if (statsAfter.totalVectors > 0) {
-          ztoolkit.log(`[SemanticSearch] WARNING: clear() did not remove all vectors!`, 'warn');
-        }
-
-        ztoolkit.log(`[SemanticSearch] Existing index data cleared`);
       }
+      await this.checkIndexModel(true);
+      if (!itemKeys) {
+        await this.removeErasedItems(items);
+      }
+      if (!rebuild) {
+        items = await this.selectItemsToIndex(items, !stopOnError);
+      }
+      ztoolkit.log(`[SemanticSearch] Items: candidates=${candidates}, toIndex=${items.length}, rebuild=${rebuild}`);
 
       this.indexProgress.total = items.length;
       onProgress?.(this.indexProgress);
 
-      if (items.length === 0) {
-        this.indexProgress.status = 'completed';
-        return this.indexProgress;
+      if (items.length > 0) {
+        await this.indexItems(items, rebuild, stopOnError, onProgress);
       }
 
-      ztoolkit.log(`[SemanticSearch] Indexing ${items.length} items...`);
-
-      // Create a pool of PDFProcessors for true parallel processing
-      const concurrency = 5;  // Process 5 items in parallel
-      const processorPool: PDFProcessor[] = [];
-      for (let p = 0; p < concurrency; p++) {
-        processorPool.push(new PDFProcessor(ztoolkit));
-      }
-      ztoolkit.log(`[SemanticSearch] Created ${concurrency} PDFProcessor workers for parallel processing`);
-
-      try {
-        // Process in parallel batches for better throughput
-        for (let i = 0; i < items.length; i += concurrency) {
-          // Check for abort
-          if (this._aborted) {
-            this.indexProgress.status = 'aborted';
-            ztoolkit.log(`[SemanticSearch] Indexing aborted at ${this.indexProgress.processed}/${this.indexProgress.total}`);
-            break;
-          }
-
-          // Check for pause - wait until resumed
-          if (this._paused) {
-            ztoolkit.log(`[SemanticSearch] Indexing paused at ${this.indexProgress.processed}/${this.indexProgress.total}`);
-            onProgress?.(this.indexProgress);
-            await this.waitWhilePaused();
-            // After resume, check if aborted while paused
-            if (this._aborted) {
-              this.indexProgress.status = 'aborted';
-              ztoolkit.log(`[SemanticSearch] Indexing aborted after pause`);
-              break;
-            }
-            this.indexProgress.status = 'indexing';
-            ztoolkit.log(`[SemanticSearch] Indexing resumed`);
-          }
-
-          const batch = items.slice(i, i + concurrency);
-
-          // Process batch items in parallel, each with its own processor
-          const results = await Promise.allSettled(
-            batch.map(async (item, batchIndex) => {
-              this.indexProgress.currentItem = item.key;
-              // Each item gets its own processor from the pool
-              const processor = processorPool[batchIndex % processorPool.length];
-              await this.indexItemWithProcessor(item, processor);
-              return item.key; // Return item key for tracking
-            })
-          );
-
-          // Count processed items and handle errors
-          let hasAPIError = false;
-          let apiError: EmbeddingAPIError | null = null;
-
-          for (let j = 0; j < results.length; j++) {
-            const result = results[j];
-            const item = batch[j];
-
-            if (result.status === 'fulfilled') {
-              this.indexProgress.processed++;
-            } else {
-              // Check if this is an EmbeddingAPIError
-              const error = result.reason;
-              if (error instanceof EmbeddingAPIError) {
-                // Special handling for pause - don't record as failed
-                if (error.type === 'paused') {
-                  ztoolkit.log(`[SemanticSearch] Item ${item.key} interrupted by pause`);
-                  // Don't increment processed - will retry after resume
-                  continue;
-                }
-
-                // Global errors affect every item identically: pause so the
-                // user can fix config/network before continuing. 'server'
-                // (5xx) is global too — a provider outage mid-build must not
-                // burn through the queue persisting failure markers for
-                // every remaining item
-                const isGlobalError = error.type === 'auth' || error.type === 'config' ||
-                                      error.type === 'network' || error.type === 'rate_limit' ||
-                                      error.type === 'server' || error.type === 'model_retired';
-                if (isGlobalError) {
-                  hasAPIError = true;
-                  apiError = error;
-                  ztoolkit.log(`[SemanticSearch] Global API error for item ${item.key}: ${error.type} - ${error.message}`, 'error');
-                } else {
-                  // Item-local errors (invalid_request/400, payload_too_large/413,
-                  // server/5xx after retries, unknown): skip this item, record it, continue
-                  await this.recordFailedItem(item, error);
-                  this.indexProgress.processed++;
-                  ztoolkit.log(`[SemanticSearch] Skipped item ${item.key} after ${error.type} error: ${error.message}`, 'warn');
-                }
-              } else {
-                // Other errors (PDF extraction, etc.) - just log and continue
-                this.indexProgress.processed++;
-                ztoolkit.log(`[SemanticSearch] Failed to index item ${item.key}: ${error}`, 'warn');
-              }
-            }
-          }
-
-          // If there was an API error, auto-pause and notify
-          if (hasAPIError && apiError) {
-            ztoolkit.log(`[SemanticSearch] API error detected, auto-pausing indexing...`, 'warn');
-
-            // Set error info in progress
-            this.indexProgress.error = apiError.getUserMessage();
-            this.indexProgress.errorType = apiError.type;
-            this.indexProgress.errorRetryable = apiError.retryable;
-
-            // Auto-pause
-            this._paused = true;
-            this.indexProgress.status = 'paused';
-            this.saveIndexProgress();
-
-            // Notify via callback
-            if (this._onErrorCallback) {
-              this._onErrorCallback(apiError);
-            }
-
-            onProgress?.(this.indexProgress);
-
-            // Wait for user to resume or abort
-            await this.waitWhilePaused();
-
-            // After resume, check if aborted
-            if (this._aborted) {
-              this.indexProgress.status = 'aborted';
-              ztoolkit.log(`[SemanticSearch] Indexing aborted after API error`);
-              break;
-            }
-
-            // Clear error state and continue
-            this.indexProgress.error = undefined;
-            this.indexProgress.errorType = undefined;
-            this.indexProgress.errorRetryable = undefined;
-            this.indexProgress.status = 'indexing';
-            ztoolkit.log(`[SemanticSearch] Indexing resumed after API error`);
-          }
-
-          // Update estimated remaining time
-          const elapsed = Date.now() - (this.indexProgress.startTime || 0);
-          const avgTime = elapsed / this.indexProgress.processed;
-          this.indexProgress.estimatedRemaining =
-            avgTime * (this.indexProgress.total - this.indexProgress.processed);
-
-          onProgress?.(this.indexProgress);
-
-          // Save progress periodically (every 5 batches) for resume after restart
-          if (Math.floor(i / concurrency) % 5 === 0) {
-            this.saveIndexProgress();
-          }
-
-          // Yield to UI periodically
-          if (i % 10 === 0) {
-            await new Promise(resolve => setTimeout(resolve, 10));
-          }
+      if (this._aborted) {
+        this.indexProgress.status = 'aborted';
+      } else {
+        if (this.indexProgress.status !== 'error') {
+          this.indexProgress.status = 'completed';
         }
-      } finally {
-        // Clean up all processors in the pool
-        for (const processor of processorPool) {
-          processor.terminate();
-        }
-        ztoolkit.log(`[SemanticSearch] Terminated ${processorPool.length} PDFProcessor workers`);
-      }
-
-      // Only set completed if not aborted
-      if (this.indexProgress.status !== 'aborted') {
-        this.indexProgress.status = 'completed';
-        this.clearSavedIndexProgress();  // Clear persisted state on completion
+        this._paused = false;
+        this.clearSavedIndexProgress();
       }
       onProgress?.(this.indexProgress);
 
-      ztoolkit.log(`[SemanticSearch] Indexing finished: ${this.indexProgress.processed} items, status=${this.indexProgress.status}`);
+      ztoolkit.log(`[SemanticSearch] Indexing finished: ${this.indexProgress.processed}/${this.indexProgress.total} items, status=${this.indexProgress.status}`);
       return this.indexProgress;
 
     } catch (error) {
-      this.indexProgress.status = 'error';
-      this.indexProgress.error = String(error);
       ztoolkit.log(`[SemanticSearch] Indexing failed: ${error}`, 'error');
+      this._paused = false;
+      this.setProgressError(error);
+      this.indexProgress.status = 'error';
+      this.clearSavedIndexProgress();
+      onProgress?.(this.indexProgress);
+      if (error instanceof EmbeddingAPIError || error instanceof IndexMismatchError) {
+        return this.indexProgress;
+      }
       throw error;
     } finally {
       this._buildActive = false;
@@ -645,183 +440,322 @@ export class SemanticSearchService {
   }
 
   /**
-   * Index a single item (creates its own PDFProcessor)
+   * Work through the items, several at a time. Items that a pause or an API
+   * failure interrupts go back to the front of the queue.
    */
-  async indexItem(item: any): Promise<void> {
-    return this.indexItemWithProcessor(item, null);
+  private async indexItems(
+    items: any[],
+    force: boolean,
+    stopOnError: boolean,
+    onProgress?: (progress: IndexProgress) => void
+  ): Promise<void> {
+    const queue = [...items];
+    const processors = Array.from({ length: CONCURRENCY }, () => new PDFProcessor(ztoolkit));
+
+    // The API rejects single texts, but it also rejects every text when a
+    // setting is wrong. Until one item succeeds, hold rejected items back
+    // instead of marking the whole library as failed.
+    const MAX_REJECTED = 3;
+    let rejected: Array<{ item: any; error: EmbeddingAPIError }> = [];
+    let settingsWork = false;
+
+    const fail = async (item: any, error: unknown) => {
+      await this.recordFailedItem(item, error);
+      this.indexProgress.processed++;
+    };
+
+    try {
+      for (let round = 0; queue.length > 0 && !this._aborted; round++) {
+        if (this._paused) {
+          ztoolkit.log(`[SemanticSearch] Indexing paused at ${this.indexProgress.processed}/${this.indexProgress.total}`);
+          onProgress?.(this.indexProgress);
+          await this.waitWhilePaused();
+          this.clearProgressError();
+          continue;
+        }
+
+        const batch = queue.splice(0, CONCURRENCY);
+        const results = await Promise.allSettled(batch.map((item, i) => {
+          this.indexProgress.currentItem = item.key;
+          return this.indexItem(item, processors[i], force);
+        }));
+        if (this._aborted) break;
+        settingsWork ||= results.some(r => r.status === 'fulfilled' && r.value === 'indexed');
+
+        const interrupted: any[] = [];
+        let apiError: EmbeddingAPIError | null = null;
+        for (let i = 0; i < batch.length; i++) {
+          const item = batch[i];
+          const result = results[i];
+          if (result.status === 'fulfilled') {
+            this.indexProgress.processed++;
+            if (result.value !== 'failed') this._failedItems.delete(item.key);
+            continue;
+          }
+          const error = result.reason;
+          if (error instanceof IndexMismatchError) throw error;
+          if (!(error instanceof EmbeddingAPIError)) {
+            await fail(item, error);
+          } else if (error.type === 'paused') {
+            interrupted.push(item);
+          } else if (error.type !== 'invalid_request' && error.type !== 'payload_too_large') {
+            // Network, credentials, quota, ...: every other item would fail too
+            interrupted.push(item);
+            apiError = error;
+          } else if (settingsWork) {
+            await fail(item, error);
+          } else {
+            rejected.push({ item, error });
+          }
+        }
+
+        if (!apiError && !settingsWork && rejected.length >= MAX_REJECTED) {
+          apiError = rejected[0].error;
+          interrupted.push(...rejected.map(r => r.item));
+          rejected = [];
+          settingsWork = true; // if the user resumes, take rejections at face value
+        } else if (settingsWork) {
+          for (const { item, error } of rejected) await fail(item, error);
+          rejected = [];
+        }
+        queue.unshift(...interrupted);
+
+        if (apiError && !this._aborted) {
+          ztoolkit.log(`[SemanticSearch] API error, ${stopOnError ? 'stopping' : 'pausing'}: ${apiError.type} - ${apiError.message}`, 'warn');
+          this.setProgressError(apiError);
+          this._paused = !stopOnError;
+          this.indexProgress.status = stopOnError ? 'error' : 'paused';
+          if (!stopOnError) this.saveIndexProgress();
+          this._onErrorCallback?.(apiError);
+          if (stopOnError) return;
+          continue;
+        }
+
+        const { startTime = 0, processed, total } = this.indexProgress;
+        this.indexProgress.estimatedRemaining = processed > 0
+          ? (Date.now() - startTime) / processed * (total - processed)
+          : undefined;
+        onProgress?.(this.indexProgress);
+
+        // Save progress now and then for resuming after a crash
+        if (round % 5 === 0 && !this._aborted) {
+          this.saveIndexProgress();
+        }
+
+        // Yield to UI
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+
+      if (!this._aborted) {
+        for (const { item, error } of rejected) await fail(item, error);
+      }
+    } finally {
+      for (const processor of processors) {
+        processor.terminate();
+      }
+    }
   }
 
   /**
-   * Index a single item with optional shared PDFProcessor
+   * Index a single item
+   * @param force embed the text even if it is the same as last time
+   * @throws EmbeddingAPIError of type "paused" when the user interrupts it
    */
-  async indexItemWithProcessor(item: any, sharedProcessor: PDFProcessor | null): Promise<void> {
+  private async indexItem(item: any, processor: PDFProcessor, force: boolean): Promise<'indexed' | 'unchanged' | 'failed'> {
     const startTime = Date.now();
-    const itemTitle = item.getDisplayTitle?.() || item.key;
-    ztoolkit.log(`[SemanticSearch] indexItem() start: ${item.key} "${itemTitle.substring(0, 30)}..."`);
+    const { itemModified, attachments } = await this.getItemState(item, true);
+    const describe = (contentHash: string): IndexRecord => ({
+      contentHash,
+      itemModified,
+      attachmentModified: formatAttachmentState(attachments)
+    });
 
-    // Get timestamps for fast change detection
-    const itemModified = item.dateModified || '';
-    let attachmentModified = '';
-
-    // Get latest attachment modification time
-    if (item.isRegularItem?.()) {
-      const attachmentIds = item.getAttachments?.() || [];
-      for (const attId of attachmentIds) {
-        try {
-          const att = await Zotero.Items.getAsync(attId);
-          if (att?.dateModified && att.dateModified > attachmentModified) {
-            attachmentModified = att.dateModified;
-          }
-        } catch (e) {
-          // Skip failed attachments
-        }
-      }
-    }
-
-    // Fast check: if timestamps haven't changed, skip entirely (no content extraction needed)
-    const needsCheckByTimestamp = await this.vectorStore.needsReindexByTimestamp(
-      item.key, itemModified, attachmentModified
-    );
-    if (!needsCheckByTimestamp) {
-      ztoolkit.log(`[SemanticSearch] indexItem() skip: timestamps unchanged for ${item.key}`);
-      return;
-    }
-
-    // Timestamps changed - try to use cached content first (avoid PDF re-extraction)
-    let content: string;
-    let contentHash: string;
-
-    const cached = await this.vectorStore.getCachedContent(item.key);
-    if (cached) {
-      // Check if cached content hash matches stored index hash
-      const needsIndex = await this.vectorStore.needsReindex(item.key, cached.hash);
-      if (!needsIndex) {
-        // Content unchanged, just update timestamps
-        const status = await this.vectorStore.getIndexStatus(item.key);
-        if (status) {
-          await this.vectorStore.updateIndexStatus(
-            item.key, status.chunkCount, cached.hash, itemModified, attachmentModified
-          );
-        }
-        ztoolkit.log(`[SemanticSearch] indexItem() skip: cached content unchanged, updated timestamps`);
-        return;
-      }
-      // Cache exists but hash indicates content may have changed - re-extract to verify
-      ztoolkit.log(`[SemanticSearch] indexItem() cache hash mismatch, re-extracting content`);
-    }
-
-    // Check for pause before content extraction
-    if (this._paused || this._aborted) {
-      ztoolkit.log(`[SemanticSearch] indexItem() paused/aborted before content extraction: ${item.key}`);
-      return;
-    }
-
+    this.throwIfInterrupted();
     // Extract content (PDF extraction happens here)
-    const extraction = await this.extractItemContent(item, sharedProcessor);
-    content = extraction.content;
-    if (extraction.pdfExtractionFailed) {
-      // PDF extraction failed: do NOT record the title+abstract remnant as a
-      // successful index. Persist a 'failed:extraction' marker (same pattern as
-      // embedding failures at recordFailedItem) so the column UI excludes it
-      // and the Retry Failed button picks it up.
-      this._failedItems.set(item.key, {
-        error: `PDF extraction failed: ${extraction.pdfError}`,
-        errorType: 'extraction' as any,
-        timestamp: Date.now()
-      });
-      this.indexProgress.failedCount = this._failedItems.size;
-      await this.vectorStore.updateIndexStatus(item.key, 0, 'failed:extraction', itemModified, attachmentModified);
+    const { content, pdfExtractionFailed, pdfError } = await this.extractItemContent(item, processor);
+    this.throwIfInterrupted();
+
+    if (pdfExtractionFailed) {
+      // Mark the item, so that the column does not show it as indexed and
+      // Retry Failed picks it up. Until then it can be found by its text from
+      // an earlier build or else by its title and abstract.
+      const record = describe('failed:extraction');
+      const earlier = await this.vectorStore.getCachedContent(item.key);
+      if (earlier && await this.vectorStore.hasVectors(item.key)) {
+        await this.vectorStore.markItemFailed(item.key, record);
+      } else {
+        await this.storeContent(item.key, earlier?.content || content, record);
+      }
+      this.noteFailure(item.key, `PDF extraction failed: ${pdfError}`, 'extraction');
       ztoolkit.log(`[SemanticSearch] indexItem() PDF extraction failed for ${item.key}, marked failed:extraction`, 'warn');
-      return;
+      return 'failed';
     }
+
     if (!content.trim()) {
       // Mark item in index_status even with no content, to prevent repeated rebuild attempts
-      await this.vectorStore.updateIndexStatus(item.key, 0, 'empty', itemModified, attachmentModified);
-      ztoolkit.log(`[SemanticSearch] indexItem() skip: no content for ${item.key}, marked in index_status to avoid retry loop`);
-      return;
-    }
-    ztoolkit.log(`[SemanticSearch] indexItem() extracted content: ${content.length} chars`);
-
-    // Check for pause after content extraction (before embedding)
-    if (this._paused || this._aborted) {
-      // Save cached content but don't continue
-      await this.vectorStore.setCachedContent(item.key, content, this.hashContent(content));
-      ztoolkit.log(`[SemanticSearch] indexItem() paused/aborted after content extraction: ${item.key}`);
-      return;
+      await this.vectorStore.replaceItemVectors(item.key, [], describe('empty'));
+      return 'unchanged';
     }
 
-    // Calculate content hash
-    contentHash = this.hashContent(content);
-
-    // Cache the extracted content for future use
+    const contentHash = this.hashContent(content);
     await this.vectorStore.setCachedContent(item.key, content, contentHash);
-    ztoolkit.log(`[SemanticSearch] indexItem() cached content: ${content.length} chars`);
 
-    // Check if content actually changed (compare with stored hash)
-    const needsIndex = await this.vectorStore.needsReindex(item.key, contentHash);
-    if (!needsIndex) {
-      // Content hash unchanged, just update timestamps
+    if (!force) {
       const status = await this.vectorStore.getIndexStatus(item.key);
-      if (status) {
+      if (status?.contentHash === contentHash) {
         await this.vectorStore.updateIndexStatus(
-          item.key, status.chunkCount, contentHash, itemModified, attachmentModified
+          item.key, status.chunkCount, contentHash, itemModified, formatAttachmentState(attachments)
         );
+        ztoolkit.log(`[SemanticSearch] indexItem() skip: content unchanged, updated timestamps`);
+        return 'unchanged';
       }
-      ztoolkit.log(`[SemanticSearch] indexItem() skip: content unchanged, updated timestamps`);
-      return;
     }
 
-    // Delete existing vectors
-    await this.vectorStore.deleteItemVectors(item.key);
+    const stored = await this.storeContent(item.key, content, describe(contentHash));
+    ztoolkit.log(`[SemanticSearch] indexItem() completed: ${item.key} (${stored} vectors) in ${Date.now() - startTime}ms`);
+    return stored > 0 ? 'indexed' : 'unchanged';
+  }
 
-    // Chunk the content
+  /**
+   * Split a text into chunks, embed them and replace the vectors of the item.
+   * The old vectors stay until the new ones are there.
+   * @returns the number of vectors stored
+   */
+  private async storeContent(itemKey: string, content: string, record: IndexRecord): Promise<number> {
     const chunks = this.textChunker.chunk(content);
-    if (chunks.length === 0) {
-      // deleteItemVectors() above removed this item's index_status row; without
-      // re-writing one the item counts as "never indexed" and every subsequent
-      // buildIndex re-extracts it (infinite rescan loop, see #104 problem 2).
-      // contentHash was computed above, so later content changes still reindex.
-      await this.vectorStore.updateIndexStatus(item.key, 0, contentHash, itemModified, attachmentModified);
-      ztoolkit.log(`[SemanticSearch] indexItem() no chunks generated for ${item.key}, wrote chunk_count=0 sentinel`);
-      return;
-    }
-    ztoolkit.log(`[SemanticSearch] indexItem() chunked into ${chunks.length} chunks`);
+    const embeddings = await this.embeddingService.embedBatch(
+      chunks.map((text, idx) => ({ id: String(idx), text })),
+      { onPauseCheck: () => this._paused || this._aborted }
+    );
 
-    // Generate embeddings with pause check
-    const batchItems = chunks.map((chunk, idx) => ({
-      id: `${item.key}_${idx}`,
-      text: chunk
-    }));
+    // Zotero may be closing: do not open the database again
+    if (this._aborted) this.throwIfInterrupted();
 
-    const embeddings = await this.embeddingService.embedBatch(batchItems, {
-      onPauseCheck: () => this._paused || this._aborted
+    // embedBatch leaves out chunks that are too large for the model
+    const records = chunks.flatMap((chunkText, chunkId) => {
+      const result = embeddings.get(String(chunkId));
+      return result
+        ? [{ itemKey, chunkId, vector: result.embedding, language: result.language, chunkText }]
+        : [];
     });
-    ztoolkit.log(`[SemanticSearch] indexItem() generated ${embeddings.size} embeddings`);
-
-    // Store vectors
-    const records = chunks.map((chunk, idx) => {
-      const embedding = embeddings.get(`${item.key}_${idx}`);
-      if (!embedding) return null;
-
-      return {
-        itemKey: item.key,
-        chunkId: idx,
-        vector: embedding.embedding,
-        language: embedding.language,
-        chunkText: chunk  // Store full chunk (max ~450 chars from TextChunker)
-      };
-    }).filter(r => r !== null) as any[];
-
-    await this.vectorStore.insertVectorsBatch(records);
-    // Record the count of chunks actually embedded (embedBatch may have
-    // skipped oversized chunks), not the total chunk count
-    await this.vectorStore.updateIndexStatus(item.key, records.length, contentHash, itemModified, attachmentModified);
-
-    const elapsed = Date.now() - startTime;
     if (records.length < chunks.length) {
-      ztoolkit.log(`[SemanticSearch] indexItem() ${item.key}: ${chunks.length - records.length}/${chunks.length} chunks skipped (oversized)`, 'warn');
+      ztoolkit.log(`[SemanticSearch] ${itemKey}: ${chunks.length - records.length}/${chunks.length} chunks skipped (oversized)`, 'warn');
     }
-    ztoolkit.log(`[SemanticSearch] indexItem() completed: ${item.key} (${records.length} vectors) in ${elapsed}ms`);
+    if (chunks.length > 0 && records.length === 0) {
+      throw new EmbeddingAPIError('No part of the text could be embedded', 'payload_too_large', { retryable: false });
+    }
+
+    if (records.length > 0) {
+      await this.checkIndexModel();
+      const stored = await this.vectorStore.getStoredDimensions();
+      const current = records[0].vector.length;
+      if (stored !== null && stored !== current) {
+        throw IndexMismatchError.forDimensions(stored, current);
+      }
+    }
+    await this.vectorStore.replaceItemVectors(itemKey, records, record);
+    return records.length;
+  }
+
+  private throwIfInterrupted(): void {
+    if (this._paused || this._aborted) {
+      throw new EmbeddingAPIError('Indexing paused', 'paused', { retryable: false });
+    }
+  }
+
+  /**
+   * The items that are not in the index yet or that changed since. Items that
+   * failed before are left alone until they change or the user retries them.
+   * @param withFiles also look at the modification time of the files
+   */
+  private async selectItemsToIndex(items: any[], withFiles: boolean): Promise<any[]> {
+    const statusMap = await this.vectorStore.getIndexStatusMap();
+    const selected: any[] = [];
+    const BATCH_SIZE = 50;
+    for (let i = 0; i < items.length; i += BATCH_SIZE) {
+      await Promise.all(items.slice(i, i + BATCH_SIZE).map(async item => {
+        const status = statusMap.get(item.key);
+        if (!status) {
+          selected.push(item);
+          return;
+        }
+        const { itemModified, attachments } = await this.getItemState(item, withFiles);
+        const change = (status.itemModified || '') !== itemModified
+          ? 'changed'
+          : compareAttachmentState(status.attachmentModified, attachments, status.indexedAt);
+        if (change === 'changed') {
+          selected.push(item);
+        } else if (change === 'outdated' && withFiles) {
+          await this.vectorStore.updateAttachmentState(item.key, formatAttachmentState(attachments));
+        }
+      }));
+    }
+    return selected;
+  }
+
+  /**
+   * Forget items that no longer exist. Items in the trash can come back, so
+   * searches only hide those.
+   */
+  private async removeErasedItems(items: any[]): Promise<void> {
+    const existing = new Set(items.map(item => item.key));
+    for (const key of await this.vectorStore.getStoredItemKeys()) {
+      if (existing.has(key)) continue;
+      const item = await Zotero.Items.getByLibraryAndKeyAsync(Zotero.Libraries.userLibraryID, key);
+      if (!item) {
+        await this.vectorStore.deleteItemVectors(key, true);
+      }
+    }
+  }
+
+  /**
+   * Whether an item can be shown as a search result: the index can hold items
+   * that were trashed or erased since it was built.
+   */
+  private async getVisibilityFilter(): Promise<(itemKey: string) => boolean> {
+    const libraryID = Zotero.Libraries.userLibraryID;
+    await openLibrary(libraryID);
+    return itemKey => {
+      const item = Zotero.Items.getByLibraryAndKey(libraryID, itemKey);
+      return !!item && !item.deleted;
+    };
+  }
+
+  /**
+   * Vectors of different models cannot be compared, even if their dimensions
+   * are the same.
+   * @param record remember the current model if the index has none yet
+   * @throws IndexMismatchError
+   */
+  private async checkIndexModel(record = false): Promise<void> {
+    const current = this.embeddingService.getConfig().model;
+    const isEmpty = (await this.vectorStore.getStoredDimensions()) === null;
+    const stored = isEmpty ? null : await this.vectorStore.getIndexModel();
+    if (stored && !isSameModel(stored, current)) {
+      throw IndexMismatchError.forModel(stored, current);
+    }
+    if (record && !stored) {
+      await this.vectorStore.setIndexModel(current);
+    }
+  }
+
+  private setProgressError(error: unknown): void {
+    const progress = this.indexProgress;
+    if (error instanceof EmbeddingAPIError) {
+      progress.error = error.getUserMessage();
+      progress.errorType = error.type;
+      progress.errorRetryable = error.retryable;
+    } else {
+      progress.error = error instanceof Error ? error.message : String(error);
+      progress.errorType = error instanceof IndexMismatchError ? 'config' : 'unknown';
+      progress.errorRetryable = false;
+    }
+  }
+
+  private clearProgressError(): void {
+    this.indexProgress.error = undefined;
+    this.indexProgress.errorType = undefined;
+    this.indexProgress.errorRetryable = undefined;
   }
 
   /**
@@ -852,15 +786,6 @@ export class SemanticSearchService {
 
     const indexStats = await this.vectorStore.getStats();
     const embeddingStatus = this.embeddingService.getStatus();
-
-    // Log comparison: library items vs indexed items
-    try {
-      const libraryItems = await this.getItemsWithContent();
-      const indexedItems = await this.vectorStore.getIndexedItems();
-      ztoolkit.log(`[SemanticSearch] Stats: libraryItems=${libraryItems.length}, indexedItems=${indexedItems.size}, vectors=${indexStats.totalVectors}, diff=${libraryItems.length - indexedItems.size}`);
-    } catch (e) {
-      // Non-critical, don't block stats
-    }
 
     return {
       indexStats,
@@ -927,6 +852,18 @@ export class SemanticSearchService {
   }
 
   /**
+   * Stop because Zotero is closing. An unfinished build shows up as paused
+   * after the restart, so that the user can resume it.
+   */
+  suspendIndex(): void {
+    const { status } = this.indexProgress;
+    if (status === 'indexing' || status === 'paused') {
+      this.abortIndex();
+      this.saveIndexProgress('paused');
+    }
+  }
+
+  /**
    * Check if indexing is paused
    */
   isPaused(): boolean {
@@ -952,7 +889,7 @@ export class SemanticSearchService {
   /**
    * Get failed items list
    */
-  getFailedItems(): Array<{ itemKey: string; error: string; errorType: EmbeddingErrorType; timestamp: number }> {
+  getFailedItems(): Array<{ itemKey: string; error: string; errorType: FailureType; timestamp: number }> {
     return Array.from(this._failedItems.entries()).map(([itemKey, info]) => ({
       itemKey,
       ...info
@@ -967,24 +904,29 @@ export class SemanticSearchService {
     this.indexProgress.failedCount = 0;
   }
 
+  private noteFailure(itemKey: string, error: string, errorType: FailureType): void {
+    this._failedItems.set(itemKey, { error, errorType, timestamp: Date.now() });
+    this.indexProgress.failedCount = (this.indexProgress.failedCount || 0) + 1;
+  }
+
   /**
    * Record a failed item: in-memory for the UI, and persisted into
    * index_status with a 'failed:<type>' content_hash sentinel (same pattern
    * as the 'empty' marker) so subsequent buildIndex runs skip it instead of
    * re-hitting the same failure on every resume/restart.
    */
-  private async recordFailedItem(item: any, error: EmbeddingAPIError): Promise<void> {
-    this._failedItems.set(item.key, {
-      error: error.getUserMessage(),
-      errorType: error.type,
-      timestamp: Date.now()
-    });
-    this.indexProgress.failedCount = this._failedItems.size;
+  private async recordFailedItem(item: any, error: unknown): Promise<void> {
+    const type = error instanceof EmbeddingAPIError ? error.type : 'unknown';
+    const message = error instanceof EmbeddingAPIError ? error.getUserMessage() : String(error);
+    ztoolkit.log(`[SemanticSearch] Failed to index item ${item.key} (${type}): ${message}`, 'warn');
+    this.noteFailure(item.key, message, type);
     try {
-      await this.vectorStore.updateIndexStatus(
-        item.key, 0, `failed:${error.type}`,
-        item.dateModified || '', ''
-      );
+      const { itemModified, attachments } = await this.getItemState(item, true);
+      await this.vectorStore.markItemFailed(item.key, {
+        contentHash: `failed:${type}`,
+        itemModified,
+        attachmentModified: formatAttachmentState(attachments)
+      });
     } catch (e) {
       ztoolkit.log(`[SemanticSearch] Could not persist failure marker for ${item.key}: ${e}`, 'warn');
     }
@@ -1041,68 +983,11 @@ export class SemanticSearchService {
   }
 
   /**
-   * Check dimension compatibility between stored vectors and current embedding config
-   * Returns an object indicating if they are compatible and details about the mismatch
+   * Whether there is nothing to search in yet
    */
-  async checkDimensionCompatibility(): Promise<{
-    compatible: boolean;
-    storedDimensions: number | null;
-    currentDimensions: number | null;
-    message?: string;
-  }> {
-    try {
-      // Get stored dimensions from vector store
-      const stats = await this.vectorStore.getStats();
-      const storedDimensions = stats.storedDimensions || null;
-
-      // If no stored vectors, any dimension is compatible
-      if (!storedDimensions || stats.totalVectors === 0) {
-        return {
-          compatible: true,
-          storedDimensions: null,
-          currentDimensions: this.embeddingService.getActualDimensions()
-        };
-      }
-
-      // Get current dimensions from embedding service
-      const currentDimensions = this.embeddingService.getActualDimensions();
-
-      // If we don't know current dimensions yet, we need to detect them first
-      // This will happen on first API call, so we can't validate yet
-      if (!currentDimensions) {
-        return {
-          compatible: true,
-          storedDimensions,
-          currentDimensions: null,
-          message: 'Dimensions will be detected on first API call'
-        };
-      }
-
-      // Check if dimensions match
-      if (storedDimensions !== currentDimensions) {
-        return {
-          compatible: false,
-          storedDimensions,
-          currentDimensions,
-          message: `维度不匹配: 已存储=${storedDimensions}, 当前配置=${currentDimensions}。请使用"重建索引"按钮清除旧数据后重新构建。 / Dimension mismatch: stored=${storedDimensions}, current=${currentDimensions}. Please use "Rebuild Index" to clear old data and rebuild.`
-        };
-      }
-
-      return {
-        compatible: true,
-        storedDimensions,
-        currentDimensions
-      };
-    } catch (error) {
-      ztoolkit.log(`[SemanticSearch] Error checking dimension compatibility: ${error}`, 'warn');
-      // If we can't check, assume compatible to avoid blocking
-      return {
-        compatible: true,
-        storedDimensions: null,
-        currentDimensions: null,
-        message: 'Could not verify dimension compatibility'
-      };
-    }
+  async isIndexEmpty(): Promise<boolean> {
+    await this.initialize();
+    return (await this.vectorStore.getStoredDimensions()) === null;
   }
 
   /**
@@ -1371,47 +1256,47 @@ export class SemanticSearchService {
   }
 
   /**
-   * Current change-detection timestamps for an item (#100): its own
-   * dateModified plus the newest attachment dateModified ('' when the
-   * item has no attachments)
+   * What to compare to find out whether an item changed since it was indexed.
+   * Neither new annotations nor a replaced file touch the item itself.
    */
-  private async getItemTimestamps(item: any): Promise<{ itemModified: string; attachmentModified: string }> {
+  private async getItemState(item: any, withFiles: boolean): Promise<{ itemModified: string; attachments: AttachmentState }> {
     const itemModified = item.dateModified || '';
-    let attachmentModified = '';
-    if (item.isRegularItem?.()) {
-      const attachmentIds = item.getAttachments?.() || [];
-      for (const attId of attachmentIds) {
-        try {
-          const att = await Zotero.Items.getAsync(attId);
-          if (att?.dateModified && att.dateModified > attachmentModified) {
-            attachmentModified = att.dateModified;
-          }
-        } catch (e) {
-          // Skip failed attachments
+    const ids = item.isRegularItem?.() ? item.getAttachments() : [];
+    if (ids.length === 0) return { itemModified, attachments: NO_ATTACHMENTS };
+
+    const state: AttachmentState = { ...NO_ATTACHMENTS, fileTime: withFiles ? 0 : undefined };
+    for (const attachment of await Zotero.Items.getAsync(ids)) {
+      state.attachments++;
+      if (attachment.dateModified > state.modified) state.modified = attachment.dateModified;
+      try {
+        for (const annotation of attachment.getAnnotations()) {
+          state.annotations++;
+          if (annotation.dateModified > state.annotated) state.annotated = annotation.dateModified;
         }
+        const path = withFiles && await attachment.getFilePathAsync();
+        if (path) {
+          const { lastModified } = await IOUtils.stat(path);
+          state.fileTime = Math.max(state.fileTime!, lastModified);
+        }
+      } catch (e) {
+        ztoolkit.log(`[SemanticSearch] Could not check attachment ${attachment.key}: ${e}`, 'warn');
       }
     }
-    return { itemModified, attachmentModified };
+    return { itemModified, attachments: state };
   }
 
   /**
-   * Get all items with content (regular items with attachments)
+   * Get all regular items of the user's library
    */
   private async getItemsWithContent(): Promise<any[]> {
-    try {
-      // Get all regular items
-      const search = new Zotero.Search();
-      search.libraryID = Zotero.Libraries.userLibraryID;
-      search.addCondition('itemType', 'isNot', 'attachment');
-      search.addCondition('itemType', 'isNot', 'note');
-      search.addCondition('itemType', 'isNot', 'annotation');
+    const search = new Zotero.Search();
+    search.libraryID = Zotero.Libraries.userLibraryID;
+    search.addCondition('itemType', 'isNot', 'attachment');
+    search.addCondition('itemType', 'isNot', 'note');
+    search.addCondition('itemType', 'isNot', 'annotation');
 
-      const ids = await search.search();
-      return Zotero.Items.getAsync(ids);
-    } catch (error) {
-      ztoolkit.log(`[SemanticSearch] Error getting items: ${error}`, 'warn');
-      return [];
-    }
+    const ids = await search.search();
+    return Zotero.Items.getAsync(ids);
   }
 
   /**
@@ -1462,7 +1347,7 @@ export function getSemanticSearchService(): SemanticSearchService {
  */
 export function resetSemanticSearchService(): void {
   if (semanticSearchInstance) {
-    semanticSearchInstance.abortIndex();
+    semanticSearchInstance.suspendIndex();
     semanticSearchInstance.destroy();
     semanticSearchInstance = null;
     ztoolkit.log('[SemanticSearch] Singleton instance reset');

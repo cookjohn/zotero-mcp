@@ -275,14 +275,18 @@ Under **Semantic Search → Index**, the PDF character limit applies separately 
 
 #### `semantic_search`
 AI-powered semantic search using embedding vectors. Finds conceptually related content even without exact keyword matches.
-- `query` (required), `topK`, `minScore`, `language` (zh/en/all)
+- `query` (required), `topK` (default 10, max 200), `minScore` (default 0.1), `language` (zh/en/all, default all: the language of the query does not matter)
 
 #### `find_similar`
 Find items semantically similar to a given item.
-- `itemKey` (required), `topK`, `minScore`
+- `itemKey` (required, must be indexed), `topK` (default 5, max 200), `minScore` (default 0.3)
 
 #### `semantic_status`
 Get semantic search service status and index statistics. No parameters required.
+
+**What is indexed:** the regular items of My Library with title, abstract, PDF, EPUB and plain-text attachments and PDF annotations. Notes, web snapshots and group libraries are not. Updating the index picks up changed items, new annotations and replaced files. Items in the trash are hidden from the results, and erased items are removed from the index.
+
+The index belongs to one embedding model. After switching to another model, searches and updates ask you to rebuild the index, because vectors of different models cannot be compared. If the API fails, a build started in the settings pauses and can be resumed; one started from a menu or in the background ends, and the next one continues with the remaining items.
 
 **OCR for scanned PDFs is experimental and off by default.** Enable *OCR for Scanned PDFs* in the semantic search settings to recognize image-only PDFs when indexing or reading content. PDFs with extractable text skip OCR.
 
@@ -297,7 +301,7 @@ The plugin caches recognized text per attachment. Use *Clear OCR Cache* in setti
 Access cached full-text content database (read-only).
 - `action` (required: list/search/get/stats), `query`, `itemKeys`, `limit`
 
-It holds the text saved when semantic indexing ran. To search the whole library, use `search_fulltext`.
+`search` ranks all matching items by the number of matches and reports `totalMatches`. The database holds the text saved when semantic indexing ran. To search the whole library, use `search_fulltext`.
 
 ### 5. Write Operations (6 tools, can be disabled in preferences)
 
