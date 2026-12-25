@@ -28,8 +28,17 @@ import {
   commitNotifierQueue,
   createNotifierQueue,
   notifierSaveOptions,
+  revertOnError,
   runSerializedWrite,
 } from './deferredNotifierCommitter';
+import {
+  appendToNoteHtml,
+  isbnFieldContains,
+  normalizeCreators,
+  normalizeFields,
+  normalizeTags,
+  toNativePath,
+} from './writeArguments';
 import { CitationExportService } from './citationExportService';
 
 export interface MCPRequest {
@@ -2350,9 +2359,13 @@ export class StreamableMCPServer {
    * Handle write_note tool calls: create, update, append notes
    */
   private async callWriteNote(args: any): Promise<any> {
-    const { action, parentKey, noteKey, content, tags, libraryID = Zotero.Libraries.userLibraryID } = args;
+    const { action, parentKey, noteKey, content, libraryID = Zotero.Libraries.userLibraryID } = args;
 
     try {
+      if (typeof content !== 'string') {
+        throw new Error('content must be a string');
+      }
+      const tags = normalizeTags(args.tags);
       const htmlContent = this.markdownToNoteHtml(content);
 
       switch (action) {
@@ -2378,11 +2391,7 @@ export class StreamableMCPServer {
 
           note.setNote(htmlContent);
 
-          if (tags && Array.isArray(tags)) {
-            for (const tag of tags) {
-              note.addTag(tag, 0);
-            }
-          }
+          for (const tag of tags ?? []) note.addTag(tag, 0);
 
           const notifierQueue = createNotifierQueue();
           await note.saveTx(notifierSaveOptions(notifierQueue));
@@ -2425,16 +2434,12 @@ export class StreamableMCPServer {
             throw new Error(`Item ${noteKey} is not a note`);
           }
 
-          existingNote.setNote(htmlContent);
-
-          if (tags && Array.isArray(tags)) {
-            for (const tag of tags) {
-              existingNote.addTag(tag, 0);
-            }
-          }
-
           const notifierQueue = createNotifierQueue();
-          await existingNote.saveTx(notifierSaveOptions(notifierQueue));
+          await revertOnError(existingNote, async () => {
+            existingNote.setNote(htmlContent);
+            for (const tag of tags ?? []) existingNote.addTag(tag, 0);
+            await existingNote.saveTx(notifierSaveOptions(notifierQueue));
+          });
           const notification = await commitNotifierQueue(notifierQueue, `update note ${noteKey}`);
 
           ztoolkit.log(`[StreamableMCP] Updated note ${noteKey}`);
@@ -2473,17 +2478,14 @@ export class StreamableMCPServer {
           }
 
           const currentHtml = existingNote.getNote() || '';
-          const appendedHtml = currentHtml + htmlContent;
-          existingNote.setNote(appendedHtml);
-
-          if (tags && Array.isArray(tags)) {
-            for (const tag of tags) {
-              existingNote.addTag(tag, 0);
-            }
-          }
+          const appendedHtml = appendToNoteHtml(currentHtml, htmlContent);
 
           const notifierQueue = createNotifierQueue();
-          await existingNote.saveTx(notifierSaveOptions(notifierQueue));
+          await revertOnError(existingNote, async () => {
+            existingNote.setNote(appendedHtml);
+            for (const tag of tags ?? []) existingNote.addTag(tag, 0);
+            await existingNote.saveTx(notifierSaveOptions(notifierQueue));
+          });
           const notification = await commitNotifierQueue(notifierQueue, `append note ${noteKey}`);
 
           ztoolkit.log(`[StreamableMCP] Appended to note ${noteKey}`);
@@ -2523,9 +2525,13 @@ export class StreamableMCPServer {
    * Handle write_tag tool calls: add, remove, set tags on items
    */
   private async callWriteTag(args: any): Promise<any> {
-    const { action, itemKey, tags, libraryID = Zotero.Libraries.userLibraryID } = args;
+    const { action, itemKey, libraryID = Zotero.Libraries.userLibraryID } = args;
 
     try {
+      const tags = normalizeTags(args.tags) ?? [];
+      if (tags.length === 0 && action !== 'set') {
+        throw new Error('tags must contain at least one tag');
+      }
       const item = await Zotero.Items.getByLibraryAndKeyAsync(
         libraryID, itemKey
       );
@@ -2535,39 +2541,40 @@ export class StreamableMCPServer {
 
       const beforeTags = item.getTags().map((t: any) => t.tag);
 
-      switch (action) {
-        case 'add': {
-          for (const tag of tags) {
-            item.addTag(tag, 0);
-          }
-          break;
-        }
-
-        case 'remove': {
-          for (const tag of tags) {
-            item.removeTag(tag);
-          }
-          break;
-        }
-
-        case 'set': {
-          // Remove all existing tags
-          for (const existing of beforeTags) {
-            item.removeTag(existing);
-          }
-          // Add new tags
-          for (const tag of tags) {
-            item.addTag(tag, 0);
-          }
-          break;
-        }
-
-        default:
-          throw new Error(`Unknown action: ${action}. Use add, remove, or set.`);
-      }
-
       const notifierQueue = createNotifierQueue();
-      await item.saveTx(notifierSaveOptions(notifierQueue));
+      await revertOnError(item, async () => {
+        switch (action) {
+          case 'add': {
+            for (const tag of tags) {
+              item.addTag(tag, 0);
+            }
+            break;
+          }
+
+          case 'remove': {
+            for (const tag of tags) {
+              item.removeTag(tag);
+            }
+            break;
+          }
+
+          case 'set': {
+            // Remove all existing tags
+            for (const existing of beforeTags) {
+              item.removeTag(existing);
+            }
+            // Add new tags
+            for (const tag of tags) {
+              item.addTag(tag, 0);
+            }
+            break;
+          }
+
+          default:
+            throw new Error(`Unknown action: ${action}. Use add, remove, or set.`);
+        }
+        await item.saveTx(notifierSaveOptions(notifierQueue));
+      });
       const notification = await commitNotifierQueue(notifierQueue, `write tags on ${itemKey}`);
 
       const afterTags = item.getTags().map((t: any) => t.tag);
@@ -2598,11 +2605,20 @@ export class StreamableMCPServer {
     }
   }
 
+  /** Creator types usable for an item type, and its default one. */
+  private getCreatorTypes(itemTypeID: number): [string[], string] {
+    const types: any[] = (Zotero.CreatorTypes as any).getTypesForItemType(itemTypeID);
+    return [
+      types.map((type) => type.name),
+      String(Zotero.CreatorTypes.getName((Zotero.CreatorTypes as any).getPrimaryIDForType(itemTypeID))),
+    ];
+  }
+
   /**
    * Handle write_metadata tool calls: update fields and creators on items
    */
   private async callWriteMetadata(args: any): Promise<any> {
-    const { itemKey, fields, creators } = args;
+    const { itemKey } = args;
     const libraryID = args.libraryID === 0 || args.libraryID === undefined || args.libraryID === null
       ? Zotero.Libraries.userLibraryID
       : args.libraryID;
@@ -2618,52 +2634,37 @@ export class StreamableMCPServer {
         throw new Error(`Item ${itemKey} is not a regular item (it is a ${item.itemType}). Use write_note for notes.`);
       }
 
-      const updatedFields: Record<string, { before: string; after: string }> = {};
-      let creatorsUpdated = false;
-      let beforeCreators: any[] = [];
-      let afterCreators: any[] = [];
+      const fields = normalizeFields(args.fields);
+      const creators = normalizeCreators(args.creators, ...this.getCreatorTypes(item.itemTypeID));
+      const describeCreators = () => item.getCreators().map((c: any) => ({
+        creatorType: Zotero.CreatorTypes.getName(c.creatorTypeID),
+        firstName: c.firstName,
+        lastName: c.lastName
+      }));
 
-      // Update fields
-      if (fields && typeof fields === 'object') {
-        for (const [fieldName, value] of Object.entries(fields)) {
+      const updatedFields: Record<string, { before: string; after: string }> = {};
+      const creatorsUpdated = creators !== undefined;
+      const beforeCreators = creatorsUpdated ? describeCreators() : [];
+
+      const notifierQueue = createNotifierQueue();
+      await revertOnError(item, async () => {
+        for (const [fieldName, value] of Object.entries(fields ?? {})) {
           try {
             const before = String(item.getField(fieldName) || '');
-            item.setField(fieldName, String(value));
-            updatedFields[fieldName] = { before, after: String(value) };
+            item.setField(fieldName, value === null ? '' : String(value));
+            updatedFields[fieldName] = { before, after: '' };
           } catch (fieldError) {
             throw new Error(`Failed to set field "${fieldName}": ${fieldError}`);
           }
         }
+        if (creators) item.setCreators(creators as any);
+        await item.saveTx(notifierSaveOptions(notifierQueue));
+      });
+      // Report what was stored; Zotero normalises some values, such as ISBNs
+      for (const fieldName of Object.keys(updatedFields)) {
+        updatedFields[fieldName].after = String(item.getField(fieldName) || '');
       }
-
-      // Update creators
-      if (creators && Array.isArray(creators)) {
-        beforeCreators = item.getCreators().map((c: any) => ({
-          creatorType: Zotero.CreatorTypes.getName(c.creatorTypeID),
-          firstName: c.firstName,
-          lastName: c.lastName
-        }));
-
-        item.setCreators(creators.map((c: any) => {
-          const creatorData: any = {
-            creatorType: c.creatorType || 'author'
-          };
-          if (c.name) {
-            // Organization / single-field name
-            creatorData.name = c.name;
-          } else {
-            creatorData.firstName = c.firstName || '';
-            creatorData.lastName = c.lastName || '';
-          }
-          return creatorData;
-        }));
-
-        creatorsUpdated = true;
-        afterCreators = creators;
-      }
-
-      const notifierQueue = createNotifierQueue();
-      await item.saveTx(notifierSaveOptions(notifierQueue));
+      const afterCreators = creatorsUpdated ? describeCreators() : [];
       const notification = await commitNotifierQueue(notifierQueue, `update metadata on ${itemKey}`);
 
       ztoolkit.log(`[StreamableMCP] Updated metadata on ${itemKey}: fields=[${Object.keys(updatedFields).join(', ')}], creators=${creatorsUpdated}`);
@@ -2695,9 +2696,10 @@ export class StreamableMCPServer {
    * Handle write_item tool calls: create items, reparent attachments, and import files
    */
   private async callWriteItem(args: any): Promise<any> {
-    const { action, itemType, fields, creators, tags, attachmentKeys, parentKey, filePath, parentItemKey, title, linkMode, libraryID = Zotero.Libraries.userLibraryID } = args;
+    const { action, itemType, parentKey, parentItemKey, title, linkMode, libraryID = Zotero.Libraries.userLibraryID } = args;
 
     try {
+      const attachmentKeys = this.coerceStringArray(args.attachmentKeys);
       switch (action) {
         case 'create': {
           if (!itemType) {
@@ -2708,40 +2710,24 @@ export class StreamableMCPServer {
           const item = new Zotero.Item(itemType);
           item.libraryID = libraryID;
 
-          // Set fields
-          if (fields && typeof fields === 'object') {
-            for (const [fieldName, value] of Object.entries(fields)) {
-              try {
-                item.setField(fieldName, String(value));
-              } catch (fieldError) {
-                throw new Error(`Failed to set field "${fieldName}": ${fieldError}`);
-              }
+          // Checked before anything is saved
+          const fields = normalizeFields(args.fields);
+          const creators = normalizeCreators(args.creators, ...this.getCreatorTypes(item.itemTypeID));
+          const tags = normalizeTags(args.tags);
+          for (const [fieldName, value] of Object.entries(fields ?? {})) {
+            if (value === null || value === undefined) continue;
+            try {
+              item.setField(fieldName, String(value));
+            } catch (fieldError) {
+              throw new Error(`Failed to set field "${fieldName}": ${fieldError}`);
             }
           }
-
-          // Set creators
-          if (creators && Array.isArray(creators)) {
-            item.setCreators(creators.map((c: any) => {
-              const creatorData: any = { creatorType: c.creatorType || 'author' };
-              if (c.name) {
-                creatorData.name = c.name;
-              } else {
-                creatorData.firstName = c.firstName || '';
-                creatorData.lastName = c.lastName || '';
-              }
-              return creatorData;
-            }));
-          }
-
-          // Add tags
-          if (tags && Array.isArray(tags)) {
-            for (const tag of tags) {
-              item.addTag(tag, 0);
-            }
-          }
+          if (creators) item.setCreators(creators as any);
+          for (const tag of tags ?? []) item.addTag(tag, 0);
 
           const notifierQueue = createNotifierQueue();
           const reparentedAttachments: string[] = [];
+          const attachmentErrors: Array<{ key: string; error: string }> = [];
           let writeFailed = false;
           let writeError: unknown;
 
@@ -2750,23 +2736,27 @@ export class StreamableMCPServer {
             ztoolkit.log(`[StreamableMCP] Created item ${item.key} (type: ${itemType})`);
 
             // Re-parent attachments if provided
-            if (attachmentKeys && Array.isArray(attachmentKeys)) {
-              for (const attKey of attachmentKeys) {
+            for (const attKey of attachmentKeys ?? []) {
+              // The item exists by now, so a bad key is reported, not thrown
+              try {
                 const attachment = await Zotero.Items.getByLibraryAndKeyAsync(
                   libraryID, attKey
                 );
                 if (!attachment) {
-                  ztoolkit.log(`[StreamableMCP] Attachment not found in library ${libraryID}: ${attKey}`, 'warn');
-                  continue;
+                  throw new Error(`Not found in library ${libraryID}`);
                 }
                 if (!attachment.isAttachment()) {
-                  ztoolkit.log(`[StreamableMCP] Item ${attKey} is not an attachment (type: ${attachment.itemType}), skipping`, 'warn');
-                  continue;
+                  throw new Error(`Not an attachment (type: ${attachment.itemType})`);
                 }
-                attachment.parentKey = item.key;
-                await attachment.saveTx(notifierSaveOptions(notifierQueue));
+                await revertOnError(attachment, async () => {
+                  attachment.parentKey = item.key;
+                  await attachment.saveTx(notifierSaveOptions(notifierQueue));
+                });
                 reparentedAttachments.push(attKey);
                 ztoolkit.log(`[StreamableMCP] Re-parented attachment ${attKey} under ${item.key}`);
+              } catch (attError) {
+                attachmentErrors.push({ key: attKey, error: attError instanceof Error ? attError.message : String(attError) });
+                ztoolkit.log(`[StreamableMCP] Could not attach ${attKey}: ${attError}`, 'warn');
               }
             }
           } catch (error) {
@@ -2783,22 +2773,23 @@ export class StreamableMCPServer {
             data: {
               itemKey: item.key,
               itemType,
-              title: fields?.title || '',
+              title: item.getField('title') || '',
               creatorsCount: creators?.length || 0,
               tagsCount: tags?.length || 0,
               reparentedAttachments,
+              ...(attachmentErrors.length > 0 ? { attachmentErrors } : {}),
               dateCreated: item.dateAdded
             },
             metadata: {
               extractedAt: new Date().toISOString(),
               notificationStatus: notification.status,
-              message: `Item created (key: ${item.key}, type: ${itemType})${reparentedAttachments.length > 0 ? `, ${reparentedAttachments.length} attachment(s) attached` : ''}`
+              message: `Item created (key: ${item.key}, type: ${itemType})${reparentedAttachments.length > 0 ? `, ${reparentedAttachments.length} attachment(s) attached` : ''}${attachmentErrors.length > 0 ? `, ${attachmentErrors.length} attachment(s) could not be attached, see attachmentErrors` : ''}`
             }
           };
         }
 
         case 'reparent': {
-          if (!attachmentKeys || !Array.isArray(attachmentKeys) || attachmentKeys.length === 0) {
+          if (!attachmentKeys || attachmentKeys.length === 0) {
             throw new Error('attachmentKeys is required for reparent action');
           }
           if (!parentKey) {
@@ -2831,8 +2822,10 @@ export class StreamableMCPServer {
                 results.push({ key: attKey, success: false, error: `Not an attachment or note (type: ${attachment.itemType})` });
                 continue;
               }
-              attachment.parentKey = parentKey;
-              await attachment.saveTx(notifierSaveOptions(notifierQueue));
+              await revertOnError(attachment, async () => {
+                attachment.parentKey = parentKey;
+                await attachment.saveTx(notifierSaveOptions(notifierQueue));
+              });
               results.push({ key: attKey, success: true });
               ztoolkit.log(`[StreamableMCP] Re-parented ${attKey} under ${parentKey}`);
             } catch (attError) {
@@ -2861,14 +2854,21 @@ export class StreamableMCPServer {
         }
 
         case 'import': {
-          if (!filePath || typeof filePath !== 'string') {
+          if (!args.filePath || typeof args.filePath !== 'string') {
             throw new Error('filePath is required for import action (absolute path to the file)');
           }
+          const filePath = toNativePath(args.filePath, Zotero.isWin);
           const importParentKey = parentItemKey || parentKey;
           if (!importParentKey) {
             throw new Error('parentItemKey is required for import action');
           }
-          if (!(await IOUtils.exists(filePath))) {
+          let fileFound: boolean;
+          try {
+            fileFound = await IOUtils.exists(filePath);
+          } catch {
+            throw new Error(`Not an absolute file path: ${filePath}`);
+          }
+          if (!fileFound) {
             throw new Error(`File not found: ${filePath}`);
           }
 
@@ -3053,7 +3053,8 @@ export class StreamableMCPServer {
           job.results.push({ input, status: 'error', error: String(error) });
         }
         job.done++;
-        if (opts.delayMs > 0 && job.done < job.total) {
+        // Only lookups need to be spaced out; a dry run sends nothing
+        if (opts.delayMs > 0 && !opts.dryRun && job.done < job.total) {
           await new Promise(resolve => setTimeout(resolve, opts.delayMs));
         }
       }
@@ -3212,14 +3213,21 @@ export class StreamableMCPServer {
    * repeated calls do not pile up duplicates.
    */
   private async findItemByIdentifier(libraryID: number, identifier: any): Promise<any> {
+    if (identifier.ISBN) {
+      const match = await this.findItemByIsbn(libraryID, identifier.ISBN);
+      if (match) return match;
+    }
     const conditions: Array<[string, string, string]> = [];
     if (identifier.DOI) conditions.push(['DOI', 'is', identifier.DOI]);
-    if (identifier.ISBN) conditions.push(['ISBN', 'is', identifier.ISBN]);
     if (identifier.arXiv) {
       conditions.push(['extra', 'contains', `arXiv:${identifier.arXiv}`]);
       conditions.push(['url', 'contains', `arxiv.org/abs/${identifier.arXiv}`]);
     }
     if (identifier.PMID && !Array.isArray(identifier.PMID)) {
+      // A field of its own since Zotero 11, a line in Extra before
+      if (Zotero.ItemFields.getID('PMID')) {
+        conditions.push(['PMID', 'is', String(identifier.PMID)]);
+      }
       conditions.push(['extra', 'contains', `PMID: ${identifier.PMID}`]);
     }
     if (identifier.adsBibcode) conditions.push(['extra', 'contains', identifier.adsBibcode]);
@@ -3239,6 +3247,26 @@ export class StreamableMCPServer {
         }
       } catch (error) {
         ztoolkit.log(`[StreamableMCP] add_by_identifier duplicate check failed on ${field}: ${error}`, 'warn');
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Zotero stores ISBNs with hyphens, sometimes several per item and in the
+   * 10-digit form, so a search for the bare number does not find them.
+   */
+  private async findItemByIsbn(libraryID: number, isbn: string): Promise<any> {
+    const rows = await Zotero.DB.queryAsync(
+      `SELECT itemID, value FROM itemData JOIN itemDataValues USING (valueID)
+       JOIN items USING (itemID)
+       WHERE fieldID=? AND libraryID=? AND itemID NOT IN (SELECT itemID FROM deletedItems)`,
+      [Zotero.ItemFields.getID('ISBN') as number, libraryID],
+    );
+    const toIsbn13 = (value: string) => (Zotero.Utilities as any).toISBN13(value);
+    for (const row of (rows ?? []) as any[]) {
+      if (isbnFieldContains(String(row.value), isbn, toIsbn13)) {
+        return Zotero.Items.getAsync(row.itemID);
       }
     }
     return null;
@@ -3286,8 +3314,10 @@ export class StreamableMCPServer {
         itemTypes[row.item.itemType] = (itemTypes[row.item.itemType] || 0) + 1;
       }
     }
+    const failed = counts.error || 0;
+    const allFailed = job.state === 'done' && failed > 0 && failed === job.total;
     return {
-      success: job.state !== 'error',
+      success: job.state !== 'error' && !allFailed,
       data: {
         jobID: job.id,
         state: job.state,
@@ -3304,7 +3334,7 @@ export class StreamableMCPServer {
         finishedAt: job.finishedAt,
         message: job.state === 'running'
           ? `Import in progress: ${job.done}/${job.total}. Poll again with jobID ${job.id}.`
-          : `Import ${job.state}: ${job.done}/${job.total} processed.`
+          : `Import ${job.state}: ${job.done}/${job.total} processed (${Object.entries(counts).map(([status, count]) => `${count} ${status}`).join(', ')}).`
       }
     };
   }

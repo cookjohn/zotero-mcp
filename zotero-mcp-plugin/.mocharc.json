@@ -6,7 +6,8 @@
     "test/writeOperations.test.ts",
     "test/citationExportService.test.ts",
     "test/httpResponseWriter.test.ts",
-    "test/contentPipeline.test.ts"
+    "test/contentPipeline.test.ts",
+    "test/writeValidation.test.ts"
   ],
   "node-option": [
     "experimental-strip-types",
