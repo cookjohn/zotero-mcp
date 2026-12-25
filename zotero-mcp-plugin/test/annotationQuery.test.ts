@@ -5,9 +5,9 @@ import {
   estimateTokens,
   fitEntries,
   parseColors,
-  parseCount,
   parseTypes,
 } from "../src/modules/annotationQuery.ts";
+import { parseCount } from "../src/modules/searchQuery.ts";
 
 describe("annotation queries", function () {
   it("reads types and refuses unknown ones", function () {

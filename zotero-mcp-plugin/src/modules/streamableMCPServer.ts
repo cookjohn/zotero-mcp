@@ -20,7 +20,7 @@ import {
 import { UnifiedContentExtractor } from './unifiedContentExtractor';
 import { isFailedResult, serializeToolResult } from './toolResult';
 import { AnnotationService } from './annotationService';
-import { isLibraryUnspecified, resolveLibraryID } from './libraryId';
+import { isLibraryUnspecified, openLibrary, resolveLibraryID } from './libraryId';
 import { MCPSettingsService } from './mcpSettingsService';
 import { getSemanticSearchService, SemanticSearchService } from './semantic';
 import { getToolRegistry } from './toolRegistry';
@@ -476,7 +476,7 @@ export class StreamableMCPServer {
       {
         name: 'get_item_details',
         ...readOnly,
-        description: 'Get detailed bibliographic metadata for a specific item (title, authors, dates, identifiers, attachments, notes, tags). Use get_content for full text. Suitable for generating citations and references.',
+        description: 'Get the metadata of one item: fields, creators, tags, collections, attachments, and the beginning of its notes. For a note, its text. Use get_content for full text and get_annotations for complete notes.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -488,7 +488,7 @@ export class StreamableMCPServer {
             mode: {
               type: 'string',
               enum: ['minimal', 'preview', 'standard', 'complete'],
-              description: 'Processing mode: minimal (basic info), preview (key fields), standard (comprehensive), complete (all fields). Uses user default if not specified.'
+              description: 'minimal (title, creators, date), preview (also abstract, extra, tags, collections), standard (every field, notes and attachments), complete (also the item in Zotero\'s API format). Uses the user setting if not specified.'
             },
           },
           required: ['itemKey'],
@@ -606,7 +606,7 @@ export class StreamableMCPServer {
       {
         name: 'get_collections',
         ...readOnly,
-        description: 'Get collections in the library. By default returns a flat, paginated list of top-level collections. Use recursive=true to retrieve the complete nested collection tree (all levels) in one call. Use parentCollection to scope to a specific parent\'s direct children.',
+        description: 'Get collections in the library. By default returns a flat list of top-level collections, by page: when pagination has nextOffset, repeat with that offset. Use recursive=true to retrieve the complete nested collection tree (all levels) in one call. Use parentCollection to scope to a specific parent\'s direct children.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -635,7 +635,7 @@ export class StreamableMCPServer {
       {
         name: 'search_collections',
         ...readOnly,
-        description: 'Search collections by name',
+        description: 'Search the collections of all levels by name. When pagination has nextOffset, repeat with that offset.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -643,9 +643,11 @@ export class StreamableMCPServer {
               type: 'number',
               description: 'Optional target Zotero library ID. Defaults to the user library when omitted.'
             },
-            q: { type: 'string', description: 'Collection name search query' },
-            limit: { type: 'number', description: 'Maximum results to return' },
+            q: { type: 'string', description: 'Text that the collection name contains' },
+            limit: { type: 'number', description: 'Maximum results to return (default: 100)' },
+            offset: { type: 'number', description: 'Pagination offset' },
           },
+          required: ['q'],
         },
       },
       {
@@ -667,7 +669,7 @@ export class StreamableMCPServer {
       {
         name: 'get_collection_items',
         ...readOnly,
-        description: 'Get items in a specific collection',
+        description: 'List the items of a collection with title, creators, year, publication, DOI and tags. When pagination has nextOffset, repeat with that offset.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -676,7 +678,12 @@ export class StreamableMCPServer {
               type: 'number',
               description: 'Optional target Zotero library ID. Defaults to the user library when omitted.'
             },
-            limit: { type: 'number', description: 'Maximum results to return' },
+            fields: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Return these fields instead, e.g. ["creators", "date", "abstractNote", "attachments"]'
+            },
+            limit: { type: 'number', description: 'Maximum results to return (default: 100)' },
             offset: { type: 'number', description: 'Pagination offset' },
           },
           required: ['collectionKey'],
@@ -1343,6 +1350,7 @@ export class StreamableMCPServer {
         } catch (error) {
           return this.createToolResult(request, { error: (error as Error).message });
         }
+        if (args.libraryID) await openLibrary(args.libraryID);
       }
 
       switch (name) {
@@ -1748,9 +1756,6 @@ export class StreamableMCPServer {
   private async callGetItemDetails(args: any): Promise<any> {
     const { itemKey, mode, libraryID } = args;
     
-    // Import the specific handler for item details
-    const { handleGetItem } = await import('./apiHandlers');
-    
     // Get effective mode
     const effectiveMode = mode || MCPSettingsService.get('content.mode');
     
@@ -1844,18 +1849,7 @@ export class StreamableMCPServer {
     }
     
     const response = await handleGetCollections(collectionParams);
-    let result = response.body ? JSON.parse(response.body) : response;
-    
-    // Add mode information to metadata
-    if (result && typeof result === 'object') {
-      result.metadata = {
-        ...result.metadata,
-        mode: effectiveMode,
-        appliedModeConfig: modeConfig
-      };
-    }
-    
-    return result;
+    return response.body ? JSON.parse(response.body) : response;
   }
 
   private async callSearchCollections(args: any): Promise<any> {

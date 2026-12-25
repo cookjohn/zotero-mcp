@@ -1,4 +1,16 @@
+import { cutText } from "./annotationQuery";
+import { getAttachmentKind, loadItems } from "./attachmentText";
+import { getCollectionPath } from "./collectionFormatter";
+import { TextFormatter } from "./textFormatter";
+
 declare let ztoolkit: ZToolkit;
+declare const IOUtils: any;
+
+/** Notes are named with their beginning; get_content reads them in full. */
+const MAX_NOTES = 20;
+const NOTE_EXCERPT_CHARS = 300;
+/** Text shown when the requested item is a note itself. */
+const NOTE_CHARS = 3000;
 
 /**
  * Formats a single Zotero item into a brief JSON object for search results.
@@ -19,6 +31,148 @@ export function formatItemBrief(item: Zotero.Item): Record<string, any> {
   };
 }
 
+/** One line of a collection listing: what is needed to tell items apart. */
+export function formatItemListing(item: any): Record<string, any> {
+  const publication = item.isRegularItem()
+    ? item.getField("publicationTitle", false, true)
+    : "";
+  const DOI = item.isRegularItem() ? item.getField("DOI") : "";
+  return {
+    ...formatItemBrief(item),
+    ...(publication && { publicationTitle: publication }),
+    ...(DOI && { DOI }),
+    tags: getTagNames(item),
+  };
+}
+
+/** Link that selects the item in Zotero; feeds have none. */
+export function getSelectUrl(item: any): string | undefined {
+  const library: any = Zotero.Libraries.get(item.libraryID);
+  if (library?.libraryType === "feed") return undefined;
+  const path =
+    library?.libraryType === "group" ? `groups/${library.groupID}` : "library";
+  return `zotero://select/${path}/items/${item.key}`;
+}
+
+function getTagNames(item: any): string[] {
+  return item.getTags().map((tag: any) => tag.tag);
+}
+
+function getNoteText(note: any): string {
+  return TextFormatter.htmlToText(note.getNote() || "").trim();
+}
+
+function describeText(text: string, maxChars: number): Record<string, any> {
+  return {
+    content: cutText(text, maxChars),
+    ...(text.length > maxChars && { truncated: true }),
+    contentLength: text.length,
+  };
+}
+
+async function formatNotes(item: any): Promise<Record<string, any>> {
+  const ids: number[] = item.isRegularItem() ? item.getNotes() : [];
+  const notes = (await loadItems(ids.slice(0, MAX_NOTES))).map((note) => ({
+    key: note.key,
+    title: note.getNoteTitle(),
+    ...describeText(getNoteText(note), NOTE_EXCERPT_CHARS),
+  }));
+  return {
+    notes,
+    ...(ids.length > notes.length && {
+      noteCount: ids.length,
+      notesMessage: `Only the first ${notes.length} notes are listed; get_annotations with types ["note"] pages through all of them.`,
+    }),
+  };
+}
+
+async function formatAttachment(attachment: any): Promise<Record<string, any>> {
+  const path = attachment.getFilePath() || "";
+  let size = 0;
+  if (path) {
+    try {
+      size = (await IOUtils.stat(path)).size;
+    } catch {
+      // Not downloaded to this computer
+    }
+  }
+  return {
+    key: attachment.key,
+    title: attachment.getField("title"),
+    filename: attachment.attachmentFilename || "",
+    contentType: attachment.attachmentContentType || "",
+    linkMode: attachment.attachmentLinkMode,
+    hasFulltext: getAttachmentKind(attachment) !== null,
+    path,
+    size,
+    url: attachment.getField("url"),
+  };
+}
+
+function formatCollections(item: any): Array<Record<string, any>> {
+  return item
+    .getCollections()
+    .map((id: number) => Zotero.Collections.get(id))
+    .filter(Boolean)
+    .map((collection: any) => ({
+      key: collection.key,
+      name: collection.name,
+      path: getCollectionPath(collection),
+    }));
+}
+
+/** Everything known about the item, by type (#96, #91). */
+function getDefaultFields(item: any): string[] {
+  const common = ["tags", "collections", "dateAdded", "dateModified"];
+  if (item.isNote() || item.isAnnotation()) return ["title", "content", ...common];
+  if (item.isAttachment()) return ["title", "file", ...common];
+  const typeFields = Zotero.ItemFields.getItemTypeFields(item.itemTypeID).map(
+    (fieldID: number) => Zotero.ItemFields.getName(fieldID) as string,
+  );
+  return ["title", ...typeFields, "creators", ...common, "notes", "attachments"];
+}
+
+async function readField(item: any, field: string): Promise<Record<string, any>> {
+  switch (field) {
+    case "key":
+    case "itemType":
+      return {}; // Always part of the result
+    case "creators":
+      return {
+        creators: item.getCreators().map((creator: any) => ({
+          firstName: creator.firstName || "",
+          lastName: creator.lastName || "",
+          creatorType: Zotero.CreatorTypes.getName(creator.creatorTypeID) || "unknown",
+        })),
+      };
+    case "tags":
+      return { tags: getTagNames(item) };
+    case "collections":
+      return { collections: formatCollections(item) };
+    case "notes":
+      return formatNotes(item);
+    case "attachments": {
+      const ids = item.isRegularItem() ? item.getAttachments() : [];
+      return {
+        attachments: await Promise.all((await loadItems(ids)).map(formatAttachment)),
+      };
+    }
+    case "file": {
+      const { key: _key, title: _title, ...file } = await formatAttachment(item);
+      return file;
+    }
+    case "content":
+      if (item.isNote()) return describeText(getNoteText(item), NOTE_CHARS);
+      return {
+        content: item.annotationText || item.annotationComment || "",
+        ...(item.annotationText &&
+          item.annotationComment && { comment: item.annotationComment }),
+      };
+    default:
+      return { [field]: String(item.getField(field) ?? "") };
+  }
+}
+
 /**
  * Formats a single Zotero item into a detailed JSON object.
  * @param item The Zotero.Item object to format.
@@ -26,318 +180,41 @@ export function formatItemBrief(item: Zotero.Item): Record<string, any> {
  * @returns A JSON object representing the item.
  */
 export async function formatItem(
-  item: Zotero.Item,
-  fields?: string[],
+  item: any,
+  fields: string[] = getDefaultFields(item),
 ): Promise<Record<string, any>> {
-  let fieldsToExport: string[];
-
-  if (fields) {
-    fieldsToExport = fields;
-  } else {
-    // Type-aware default: every field valid for this item's type (bookTitle,
-    // proceedingsTitle, thesisType, university, institution, extra, ...) plus
-    // children (#96, #91). "title" is kept explicitly: note/attachment item
-    // types have no itemData fields but their title still resolves via
-    // getField's special cases.
-    const typeFields = Zotero.ItemFields.getItemTypeFields(item.itemTypeID).map(
-      (fieldID: number) => Zotero.ItemFields.getName(fieldID) as string,
-    );
-    fieldsToExport = Array.from(
-      new Set(["title", ...typeFields, "creators", "tags", "notes", "attachments"]),
-    );
-  }
-  const formattedItem: Record<string, any> = {
+  const zoteroUrl = getSelectUrl(item);
+  const result: Record<string, any> = {
     key: item.key,
     itemType: item.itemType,
-    zoteroUrl: `zotero://select/library/items/${item.key}`,
+    ...(zoteroUrl && { zoteroUrl }),
+    ...(item.parentKey && { parentItem: item.parentKey }),
   };
-
-  // 安全的字符串获取函数 - 与其他模块保持一致
-  function safeGetString(value: any): string {
-    if (value === null || value === undefined) return '';
-    return String(value);
-  }
-
-  for (const field of fieldsToExport) {
+  for (const field of new Set(fields)) {
     try {
-      switch (field) {
-        case "attachments":
-          try {
-            const attachmentIds = item.getAttachments(false);
-            const attachments = Zotero.Items.get(attachmentIds);
-            const processedAttachments = [];
-            
-            for (const attachment of attachments) {
-              try {
-                if (!attachment || !attachment.isAttachment()) {
-                  continue;
-                }
-                
-                // 安全地获取各个字段
-                const attachmentData: any = {
-                  key: attachment.key || '',
-                  linkMode: attachment.attachmentLinkMode || 0,
-                  hasFulltext: false,
-                  size: 0
-                };
-                
-                // 安全地处理每个字段
-                try {
-                  attachmentData.title = safeGetString(attachment.getField("title"));
-                } catch (e) {
-                  attachmentData.title = "";
-                  ztoolkit.log(`[ItemFormatter] Error getting attachment title: ${e}`, "error");
-                }
-                
-                try {
-                  attachmentData.path = safeGetString(attachment.getFilePath());
-                } catch (e) {
-                  attachmentData.path = "";
-                  ztoolkit.log(`[ItemFormatter] Error getting attachment path: ${e}`, "error");
-                }
-                
-                try {
-                  attachmentData.contentType = safeGetString(attachment.attachmentContentType);
-                } catch (e) {
-                  attachmentData.contentType = "";
-                  ztoolkit.log(`[ItemFormatter] Error getting attachment contentType: ${e}`, "error");
-                }
-                
-                try {
-                  attachmentData.filename = safeGetString(attachment.attachmentFilename);
-                } catch (e) {
-                  attachmentData.filename = "";
-                  ztoolkit.log(`[ItemFormatter] Error getting attachment filename: ${e}`, "error");
-                }
-                
-                try {
-                  attachmentData.url = safeGetString(attachment.getField("url"));
-                } catch (e) {
-                  attachmentData.url = "";
-                  ztoolkit.log(`[ItemFormatter] Error getting attachment url: ${e}`, "error");
-                }
-                
-                try {
-                  attachmentData.hasFulltext = hasExtractableText(attachment);
-                } catch (e) {
-                  ztoolkit.log(`[ItemFormatter] Error checking extractable text: ${e}`, "error");
-                }
-                
-                try {
-                  attachmentData.size = await getAttachmentSize(attachment);
-                } catch (e) {
-                  ztoolkit.log(`[ItemFormatter] Error getting attachment size: ${e}`, "error");
-                }
-                
-                // 只添加有效的附件
-                if (attachmentData.key) {
-                  processedAttachments.push(attachmentData);
-                }
-                
-              } catch (e) {
-                ztoolkit.log(
-                  `[ItemFormatter] Error processing attachment: ${e}`,
-                  "error",
-                );
-                // 继续处理下一个附件，不要因为一个附件的错误影响整个流程
-                continue;
-              }
-            }
-            
-            formattedItem[field] = processedAttachments;
-          } catch (e) {
-            ztoolkit.log(
-              `[ItemFormatter] Error getting attachments: ${e}`,
-              "error",
-            );
-            formattedItem[field] = [];
-          }
-          break;
-        case "creators":
-          try {
-            formattedItem[field] = item.getCreators().map((creator) => ({
-              firstName: safeGetString(creator.firstName),
-              lastName: safeGetString(creator.lastName),
-              creatorType: safeGetString(
-                Zotero.CreatorTypes.getName(creator.creatorTypeID)
-              ) || "unknown",
-            }));
-          } catch (e) {
-            ztoolkit.log(
-              `[ItemFormatter] Error getting creators: ${e}`,
-              "error",
-            );
-            formattedItem[field] = [];
-          }
-          break;
-        case "tags":
-          try {
-            formattedItem[field] = item
-              .getTags()
-              .map((tag) => safeGetString(tag.tag));
-          } catch (e) {
-            ztoolkit.log(`[ItemFormatter] Error getting tags: ${e}`, "error");
-            formattedItem[field] = [];
-          }
-          break;
-        case "notes":
-          try {
-            formattedItem[field] = item
-              .getNotes(false)
-              .map((noteId: number) => {
-                try {
-                  const note = Zotero.Items.get(noteId);
-                  return note ? safeGetString(note.getNote()) : "";
-                } catch (e) {
-                  ztoolkit.log(
-                    `[ItemFormatter] Error getting note ${noteId}: ${e}`,
-                    "error",
-                  );
-                  return "";
-                }
-              })
-              .filter((note) => note);
-          } catch (e) {
-            ztoolkit.log(`[ItemFormatter] Error getting notes: ${e}`, "error");
-            formattedItem[field] = [];
-          }
-          break;
-        case "date":
-          try {
-            formattedItem[field] = safeGetString(item.getField("date"));
-          } catch (e) {
-            ztoolkit.log(`[ItemFormatter] Error getting date: ${e}`, "error");
-            formattedItem[field] = "";
-          }
-          break;
-        case "itemType":
-          // Already set from item.itemType above; item.getField("itemType")
-          // returns '' in Zotero core and would clobber it (#96)
-          break;
-        default:
-          try {
-            const value = item.getField(field);
-            formattedItem[field] = safeGetString(value);
-          } catch (e) {
-            // Field doesn't exist or can't be accessed, skip silently
-            formattedItem[field] = "";
-          }
-          break;
-      }
-    } catch (e) {
-      ztoolkit.log(
-        `[ItemFormatter] Error processing field ${field}: ${e}`,
-        "error",
-      );
-      formattedItem[field] = null;
+      Object.assign(result, await readField(item, field));
+    } catch (error) {
+      // One unreadable field must not hide the others
+      ztoolkit.log(`[ItemFormatter] ${item.key}: cannot read ${field}: ${error}`, "warn");
+      result[field] = null;
     }
   }
-
-  return formattedItem;
+  return result;
 }
 
-/**
- * Check if an attachment has extractable text content
- */
-function hasExtractableText(attachment: Zotero.Item): boolean {
-  try {
-    if (!attachment.isAttachment()) return false;
-    
-    const contentType = attachment.attachmentContentType || "";
-    const path = attachment.getFilePath() || "";
-    
-    // Check for PDF files
-    if (contentType.includes("pdf") || path.toLowerCase().endsWith(".pdf")) {
-      return true;
-    }
-    
-    // Check for text files
-    if (contentType.includes("text") || 
-        [".txt", ".md", ".html", ".htm", ".xml"].some(ext => path.toLowerCase().endsWith(ext))) {
-      return true;
-    }
-    
-    return false;
-  } catch (error) {
-    ztoolkit.log(`[ItemFormatter] Error checking extractable text: ${error}`, "error");
-    return false;
-  }
-}
-
-/**
- * Get attachment file size
- */
-async function getAttachmentSize(attachment: Zotero.Item): Promise<number> {
-  try {
-    if (!attachment.isAttachment()) return 0;
-    
-    const path = attachment.getFilePath();
-    if (!path) return 0;
-    
-    // Try to get file size using OS.File
-    if (typeof OS !== "undefined" && OS.File && OS.File.stat) {
-      try {
-        const stat = await OS.File.stat(path);
-        return (stat as any).size || 0;
-      } catch (e) {
-        ztoolkit.log(`[ItemFormatter] OS.File.stat failed: ${e}`, "error");
-      }
-    }
-    
-    // Fallback: try to use nsIFile
-    try {
-      const file = (Components.classes as any)["@mozilla.org/file/local;1"]
-        .createInstance(Components.interfaces.nsIFile);
-      file.initWithPath(path);
-      if (file.exists()) {
-        return file.fileSize || 0;
-      }
-    } catch (e) {
-      ztoolkit.log(`[ItemFormatter] nsIFile method failed: ${e}`, "error");
-    }
-    
-    return 0;
-  } catch (error) {
-    ztoolkit.log(`[ItemFormatter] Error getting attachment size: ${error}`, "error");
-    return 0;
-  }
-}
-
-/**
- * Formats an array of Zotero items into an array of JSON objects.
- * @param items An array of Zotero.Item objects to format.
- * @param fields Optional array of fields to include in the output for each item.
- * @returns An array of JSON objects representing the items.
- */
+/** Formats several items; one that fails is reported in its place. */
 export async function formatItems(
-  items: Zotero.Item[],
+  items: any[],
   fields?: string[],
 ): Promise<Array<Record<string, any>>> {
-  ztoolkit.log(`[ItemFormatter] formatItems called with ${items.length} items, fields: ${fields?.join(", ") || "default"}`);
-  
-  try {
-    const results = await Promise.all(items.map(async (item, index) => {
+  return Promise.all(
+    items.map(async (item) => {
       try {
-        ztoolkit.log(`[ItemFormatter] Processing item ${index + 1}/${items.length}: ${item.key} (${item.getField("title") || "No title"})`);
-        const formatted = await formatItem(item, fields);
-        ztoolkit.log(`[ItemFormatter] Successfully formatted item ${item.key}`);
-        return formatted;
+        return await formatItem(item, fields);
       } catch (error) {
-        ztoolkit.log(`[ItemFormatter] Error formatting item ${item.key}: ${error}`, "error");
-        // 返回基础信息而不是跳过
-        return {
-          key: item.key || '',
-          title: 'Error formatting item',
-          error: true,
-          errorMessage: error instanceof Error ? error.message : String(error)
-        };
+        ztoolkit.log(`[ItemFormatter] Error formatting ${item.key}: ${error}`, "error");
+        return { key: item.key, error: error instanceof Error ? error.message : String(error) };
       }
-    }));
-    
-    ztoolkit.log(`[ItemFormatter] formatItems completed: ${results.length} items formatted`);
-    return results;
-  } catch (error) {
-    ztoolkit.log(`[ItemFormatter] Fatal error in formatItems: ${error}`, "error");
-    throw error;
-  }
+    }),
+  );
 }

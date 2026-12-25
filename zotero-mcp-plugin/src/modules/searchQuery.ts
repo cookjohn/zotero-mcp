@@ -12,6 +12,18 @@ export class SearchArgumentError extends Error {
   }
 }
 
+/** Undefined for a value that was left out, which clients also send as 0 or "". */
+export function parseCount(value: unknown, name: string): number | undefined {
+  if (value === undefined || value === null || value === "" || Number(value) === 0) {
+    return undefined;
+  }
+  const count = Number(value);
+  if (!Number.isInteger(count) || count < 0) {
+    throw new SearchArgumentError(`${name} must be a positive integer`);
+  }
+  return count;
+}
+
 export interface YearRange {
   from: number;
   to: number;

@@ -370,10 +370,10 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 跨行的短语，以及 PDF 提取后中文词语内部多出空格的情况，都能匹配。PDF 的匹配结果带有页码 `page`，可以作为 `get_content` 的 `pages` 读取该页。搜索整个文献库时读取的是 Zotero 已索引的文本，`coverage` 会说明哪些内容没有搜到；传入 `itemKeys` 时，还会搜索长 PDF 中 Zotero 没有索引的页。
 
 #### `search_collections`
-按名称搜索分类。参数：`q`（搜索词）、`limit`（最大结果数）。
+按名称搜索各级分类。参数：`q`（必需，搜索词）、`limit`、`offset`。
 
 #### `get_item_details`
-获取单个文献的完整元数据（作者、日期、DOI、标签、附件、笔记等）。参数：`itemKey`（必需）、`mode`。
+获取单个文献的元数据：各字段、作者、标签、所属分类、附件，以及笔记的开头部分。参数：`itemKey`（必需）、`mode`。完整笔记用 `get_annotations` 读取。
 
 #### `get_item_abstract`
 获取条目的摘要/简介。参数：`itemKey`（必需）、`format`（json/text）。
@@ -396,14 +396,16 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 
 ### 二、分类管理（4 个）
 
+列表以 `results` 返回，并附带 `pagination`；其中有 `nextOffset` 时，将其作为 `offset` 继续获取。
+
 #### `get_collections`
-获取文献库中所有分类列表。参数：`mode`、`limit`、`offset`。
+获取顶层分类，或 `parentCollection` 的下级分类；`recursive` 为 true 时返回整个分类树。参数：`parentCollection`、`recursive`、`mode`、`limit`、`offset`。
 
 #### `get_collection_details`
 获取特定分类的详细信息。参数：`collectionKey`（必需）。
 
 #### `get_collection_items`
-获取指定分类中的条目列表。参数：`collectionKey`（必需）、`limit`、`offset`。
+列出分类中的条目，包含标题、作者、年份、刊名、DOI 和标签。参数：`collectionKey`（必需）、`fields`（改为返回指定字段，如 `["abstractNote"]`）、`limit`、`offset`。
 
 #### `get_subcollections`
 获取子分类列表。参数：`collectionKey`（必需）、`limit`、`offset`、`recursive`（是否递归）。
