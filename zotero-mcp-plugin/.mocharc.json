@@ -4,7 +4,8 @@
   ],
   "ignore": [
     "test/writeOperations.test.ts",
-    "test/citationExportService.test.ts"
+    "test/citationExportService.test.ts",
+    "test/httpResponseWriter.test.ts"
   ],
   "node-option": [
     "experimental-strip-types",

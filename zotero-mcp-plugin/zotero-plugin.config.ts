@@ -41,6 +41,10 @@ export default defineConfig({
 
   test: {
     waitForPlugin: `() => Zotero.${pkg.config.addonInstance}.data.initialized`,
+    prefs: {
+      // Keep clear of the default port so tests can run beside a live Zotero.
+      [`${pkg.config.prefsPrefix}.mcp.server.port`]: 23125,
+    },
   },
 
   // If you need to see a more detailed log, uncomment the following line:
