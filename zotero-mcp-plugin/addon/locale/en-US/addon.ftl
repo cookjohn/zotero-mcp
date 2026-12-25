@@ -18,33 +18,56 @@ codex-cli-instructions =
 
     ▶ Method 1: CLI Command (Recommended)
     ──────────────────────────────────────────────────────────
-       codex mcp add zotero-mcp http://127.0.0.1:23120/mcp -t http
+       codex mcp add {$serverName} --url http://127.0.0.1:{$port}/mcp
 
     ▶ Method 2: TOML Configuration File
     ──────────────────────────────────────────────────────────
        1. Open ~/.codex/config.toml
-       2. Add the generated TOML snippet under [mcp_servers]
-       3. Keep the headers block:
-          [mcp_servers."zotero-mcp".headers]
-          "Content-Type" = "application/json"
-       4. Save and restart Codex CLI session
-
-    ▶ Method 3: Unified config with Claude Code / cc-switch
-    ──────────────────────────────────────────────────────────
-       1. Keep the same HTTP endpoint and Content-Type header
-       2. Claude Code style JSON with headers is also compatible
-       3. Use one shared zotero-mcp server definition across clients
+       2. Append the generated TOML snippet
+       3. Save and restart the Codex CLI session
 
     ▶ Verification
     ──────────────────────────────────────────────────────────
-       1. Use 'codex mcp list' to confirm the server is registered
-       2. Run a prompt that calls tools/list or a Zotero tool
+       1. Use 'codex mcp list' to confirm the server is registered; its URL must be listed
+       2. Run a prompt that uses a Zotero tool
 
     ▶ Prerequisites
     ──────────────────────────────────────────────────────────
        ✓ Zotero must be running
        ✓ MCP plugin server must be enabled
-       ✓ Endpoint should be reachable at 127.0.0.1
+
+    ══════════════════════════════════════════════════════════
+
+claude-code-instructions =
+    ══════════════════════════════════════════════════════════
+      Claude Code MCP Configuration Guide
+    ══════════════════════════════════════════════════════════
+
+    ▶ Add the server (run the command above)
+    ──────────────────────────────────────────────────────────
+       claude mcp add --transport http {$serverName} http://127.0.0.1:{$port}/mcp
+
+       To make it available in all projects:
+       claude mcp add --transport http --scope user {$serverName} http://127.0.0.1:{$port}/mcp
+
+    ▶ Manage the server
+    ──────────────────────────────────────────────────────────
+       List servers:   claude mcp list
+       Show details:   claude mcp get {$serverName}
+       Remove it:      claude mcp remove {$serverName}
+       Check status:   /mcp (inside Claude Code)
+
+    ▶ Scopes
+    ──────────────────────────────────────────────────────────
+       --scope local    this project only (default)
+       --scope project  shared with the team through .mcp.json
+       --scope user     all your projects
+
+    ▶ Prerequisites
+    ──────────────────────────────────────────────────────────
+       ✓ Zotero must be running
+       ✓ MCP plugin server must be enabled
+       ✓ Start a new Claude Code session after adding the server
 
     ══════════════════════════════════════════════════════════
 
@@ -293,7 +316,7 @@ config-guide-header = # {$clientName} MCP Configuration Guide
 config-guide-server-info = ## Server Information
 config-guide-server-name = - **Server Name**: {$serverName}
 config-guide-server-port = - **Port**: {$port}
-config-guide-server-endpoint = - **Endpoint**: http://localhost:{$port}/mcp
+config-guide-server-endpoint = - **Endpoint**: http://127.0.0.1:{$port}/mcp
 
 config-guide-json-header = ## Configuration Snippet
 config-guide-steps-header = ## Configuration Steps
@@ -301,7 +324,7 @@ config-guide-tools-header = ## Available Tools
 config-guide-tools-list = 
     - search_library - Search Zotero library
     - get_item_details - Get item details
-    - get_item_fulltext - Get item full text content
+    - get_content - Get item full text content
     - search_fulltext - Full text search
     - get_collections - Get collections list
     - search_annotations - Search annotations and highlights

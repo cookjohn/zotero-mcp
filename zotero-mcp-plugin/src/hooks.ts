@@ -203,13 +203,6 @@ async function handleItemsDeleted(itemIds: number[], extraData: any) {
  * Register Zotero notifier to watch for item changes
  */
 function registerItemNotifier() {
-  // Check if auto-update is enabled
-  const autoUpdateEnabled = Zotero.Prefs.get(PREF_SEMANTIC_AUTO_UPDATE, true);
-  if (autoUpdateEnabled === undefined) {
-    // Set default value if not set
-    Zotero.Prefs.set(PREF_SEMANTIC_AUTO_UPDATE, false, true);
-  }
-
   itemNotifierID = Zotero.Notifier.registerObserver({
     notify: async (event: string, type: string, ids: (string | number)[], extraData: any) => {
       // Don't process during shutdown

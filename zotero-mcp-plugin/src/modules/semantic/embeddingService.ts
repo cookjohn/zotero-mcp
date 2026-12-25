@@ -5,6 +5,8 @@
  * Supports any API that follows the OpenAI embeddings format.
  */
 
+import { readNumber } from "../settingValue";
+
 declare let Zotero: any;
 declare let ztoolkit: ZToolkit;
 
@@ -181,7 +183,7 @@ export interface EmbeddingConfig {
   apiProvider?: ApiProviderType;  // API provider (auto-detected if 'auto' or not set)
 }
 
-const DEFAULT_CONFIG: EmbeddingConfig = {
+export const DEFAULT_CONFIG: EmbeddingConfig = {
   apiBase: 'https://api.openai.com/v1',
   apiKey: '',
   model: 'text-embedding-3-small',
@@ -214,7 +216,7 @@ const PREF_COST_PER_1M = 'extensions.zotero.zotero-mcp-plugin.embedding.costPer1
 const PREF_USAGE_STATS = 'extensions.zotero.zotero-mcp-plugin.embedding.usageStats';
 
 // Default rate limit config
-const DEFAULT_RATE_LIMIT: RateLimitConfig = {
+export const DEFAULT_RATE_LIMIT: RateLimitConfig = {
   rpm: 60,              // OpenAI free tier ~60 RPM
   tpm: 150000,          // OpenAI ~150K TPM
   costPer1MTokens: 0.02, // text-embedding-3-small pricing
@@ -500,7 +502,9 @@ export class EmbeddingService {
       Zotero.Prefs.set(PREF_API_BASE, this.config.apiBase, true);
       Zotero.Prefs.set(PREF_API_KEY, this.config.apiKey, true);
       Zotero.Prefs.set(PREF_MODEL, this.config.model, true);
-      if (this.config.dimensions) {
+      // The default is not a choice of the user: with Ollama, a stored value
+      // would change the dimensions of the model
+      if (this.config.dimensions && this.config.dimensions !== DEFAULT_CONFIG.dimensions) {
         Zotero.Prefs.set(PREF_DIMENSIONS, String(this.config.dimensions), true);
       }
       ztoolkit.log('[EmbeddingService] Config saved to prefs');
@@ -581,9 +585,9 @@ export class EmbeddingService {
       const tpm = Zotero.Prefs.get(PREF_TPM, true);
       const costPer1M = Zotero.Prefs.get(PREF_COST_PER_1M, true);
 
-      if (rpm !== undefined) this.rateLimitConfig.rpm = parseInt(String(rpm), 10) || 0;
-      if (tpm !== undefined) this.rateLimitConfig.tpm = parseInt(String(tpm), 10) || 0;
-      if (costPer1M !== undefined) this.rateLimitConfig.costPer1MTokens = parseFloat(String(costPer1M)) || 0.02;
+      this.rateLimitConfig.rpm = readNumber(rpm, DEFAULT_RATE_LIMIT.rpm);
+      this.rateLimitConfig.tpm = readNumber(tpm, DEFAULT_RATE_LIMIT.tpm);
+      this.rateLimitConfig.costPer1MTokens = readNumber(costPer1M, DEFAULT_RATE_LIMIT.costPer1MTokens);
 
       ztoolkit.log(`[EmbeddingService] Rate limit config: RPM=${this.rateLimitConfig.rpm}, TPM=${this.rateLimitConfig.tpm}`);
     } catch (e) {
