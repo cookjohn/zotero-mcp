@@ -117,14 +117,33 @@ async function fileStamp(path: string): Promise<string | null> {
   }
 }
 
+export interface AttachmentTextOptions {
+  /**
+   * null disables the OCR fallback for this call; undefined uses the plugin's
+   * opt-in OCR setting.
+   */
+  ocr?: OcrLike | null;
+  /**
+   * Never start a PDF extraction; use the text Zotero indexed or one extracted
+   * recently.
+   */
+  indexedTextOnly?: boolean;
+  /** Result of loadFullyIndexedIDs(), for callers that read a whole library. */
+  fullyIndexed?: Set<number> | null;
+}
+
 async function extractPdf(
   attachment: any,
   filePath: string | null,
-  ocr: OcrLike | null | undefined,
-  indexedTextOnly: boolean,
+  options: AttachmentTextOptions,
 ): Promise<AttachmentText> {
-  const stamp = filePath ? await fileStamp(filePath) : null;
+  const { ocr, indexedTextOnly = false, fullyIndexed } = options;
   const key = `${attachment.libraryID}/${attachment.key}`;
+  // The stamp is only needed to read or write the cache of worker results.
+  const stamp =
+    filePath && (!indexedTextOnly || workerResults.has(key))
+      ? await fileStamp(filePath)
+      : null;
   if (stamp) {
     const hit = workerResults.get(key);
     if (hit?.stamp === stamp) {
@@ -139,6 +158,7 @@ async function extractPdf(
       const value = await extractPdfText(attachment, {
         filePath: indexedTextOnly ? null : filePath,
         ocr,
+        fullyIndexed,
       });
       if (stamp && value.source === "pdf_worker") remember(key, stamp, value);
       return value;
@@ -167,10 +187,11 @@ async function extractPdf(
 async function extractFromZoteroIndex(
   attachment: any,
   missing: AttachmentTextError,
+  fullyIndexed?: Set<number> | null,
 ): Promise<AttachmentText> {
   const cached = await readZoteroCachedFulltext(attachment);
   if (!cached) throw missing;
-  const complete = await isZoteroTextComplete(attachment);
+  const complete = await isZoteroTextComplete(attachment, fullyIndexed);
   return {
     text: cached.replace(/\r\n?/g, "\n").trim(),
     source: complete ? "zotero_cache" : "zotero_cache_partial",
@@ -183,16 +204,10 @@ async function extractFromZoteroIndex(
   };
 }
 
-/**
- * @param options.ocr null disables the OCR fallback for this call; undefined
- *   uses the plugin's opt-in OCR setting.
- * @param options.indexedTextOnly never start a PDF extraction; use the text
- *   Zotero indexed or one extracted recently.
- * @throws AttachmentTextError when no text is available, with the reason
- */
+/** @throws AttachmentTextError when no text is available, with the reason */
 export async function extractAttachmentText(
   attachment: any,
-  options: { ocr?: OcrLike | null; indexedTextOnly?: boolean } = {},
+  options: AttachmentTextOptions = {},
 ): Promise<AttachmentText> {
   const kind = getAttachmentKind(attachment);
   const label = attachment?.attachmentFilename || attachment?.key;
@@ -204,14 +219,7 @@ export async function extractAttachmentText(
   }
 
   const filePath: string | null = attachment.getFilePath() || null;
-  if (kind === "pdf") {
-    return extractPdf(
-      attachment,
-      filePath,
-      options.ocr,
-      options.indexedTextOnly ?? false,
-    );
-  }
+  if (kind === "pdf") return extractPdf(attachment, filePath, options);
 
   if (kind === "epub") {
     return extractFromZoteroIndex(
@@ -220,6 +228,7 @@ export async function extractAttachmentText(
         "not_indexed",
         `Zotero has not indexed "${label}" yet; reindex the item in Zotero and retry`,
       ),
+      options.fullyIndexed,
     );
   }
 
@@ -230,6 +239,7 @@ export async function extractAttachmentText(
         "file_missing",
         `The file of "${label}" is not available on this computer`,
       ),
+      options.fullyIndexed,
     );
   }
 

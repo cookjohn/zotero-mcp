@@ -160,10 +160,28 @@ describe("full-text search", function () {
       ]);
     });
 
+    it("asks for the index state of the whole library once", async function () {
+      let queries = 0;
+      globals.Zotero.Fulltext.SYNC_STATE_MISSING = 4;
+      globals.Zotero.Fulltext.isFullyIndexed = async () => {
+        throw new Error("must not be called per attachment");
+      };
+      globals.Zotero.DB = { columnQueryAsync: async () => (queries++, [1]) };
+      addItem("FULL", "word");
+      addItem("REST", "word");
+      const { results, coverage } = await new FulltextService().searchFulltext("word", { libraryID: 1 });
+      expect(queries).to.equal(1);
+      expect(results).to.have.length(2);
+      expect(coverage.incompleteExamples).to.deep.equal([
+        { attachmentKey: "REST-PDF", reason: "partly_indexed" },
+      ]);
+    });
+
     it("stops at the time budget and can be continued", async function () {
-      for (const key of ["A", "B", "C", "D", "E"]) addItem(key, "word");
+      const all = Array.from({ length: 40 }, (_, i) => `ITEM${i}`);
+      for (const key of all) addItem(key, "word");
       let time = 0;
-      const clock = () => (time += 3000);
+      const clock = () => (time += 5000);
       const service = new FulltextService();
       const keys: string[] = [];
       let start: number | undefined = 0;
@@ -175,7 +193,7 @@ describe("full-text search", function () {
         rounds++;
       }
       expect(rounds).to.be.greaterThan(1);
-      expect(keys.sort()).to.deep.equal(["A", "B", "C", "D", "E"]);
+      expect(keys.sort()).to.deep.equal(all.sort());
     });
   });
 });
