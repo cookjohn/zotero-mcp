@@ -8,7 +8,8 @@
     "test/httpResponseWriter.test.ts",
     "test/contentPipeline.test.ts",
     "test/writeValidation.test.ts",
-    "test/searchLibrary.test.ts"
+    "test/searchLibrary.test.ts",
+    "test/annotations.test.ts"
   ],
   "node-option": [
     "experimental-strip-types",

@@ -17,7 +17,7 @@ describe("write tool arguments", function () {
     expect(normalizeTags([])).to.deep.equal([]);
     expect(normalizeTags(undefined)).to.equal(undefined);
     expect(() => normalizeTags({ a: 1 })).to.throw(/array of strings/);
-    expect(() => normalizeTags(["a", { name: "b" }])).to.throw(/Not a tag/);
+    expect(() => normalizeTags(["a", { name: "b" }])).to.throw(/Not a valid entry of tags/);
   });
 
   it("accepts fields as an object or JSON and refuses the rest", function () {

@@ -19,7 +19,8 @@ import {
 } from './apiHandlers';
 import { UnifiedContentExtractor } from './unifiedContentExtractor';
 import { isFailedResult, serializeToolResult } from './toolResult';
-import { SmartAnnotationExtractor } from './smartAnnotationExtractor';
+import { AnnotationService } from './annotationService';
+import { isLibraryUnspecified, resolveLibraryID } from './libraryId';
 import { MCPSettingsService } from './mcpSettingsService';
 import { getSemanticSearchService, SemanticSearchService } from './semantic';
 import { getToolRegistry } from './toolRegistry';
@@ -419,7 +420,7 @@ export class StreamableMCPServer {
       {
         name: 'search_annotations',
         ...readOnly,
-        description: 'Search and filter annotations (highlights, notes, comments) by query, colors, or tags. Returns user\'s personal research notes with relevance scoring. Preserve exact wording when quoting.',
+        description: 'Search the user\'s notes and the annotations in PDFs, EPUBs and snapshots by words, colors or tags. Entries matching the whole phrase or more of the words come first; without q the newest come first. itemKey is the item an entry belongs to. When metadata.pagination has nextOffset, repeat with that offset. Preserve exact wording when quoting.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -427,11 +428,11 @@ export class StreamableMCPServer {
               type: 'number',
               description: 'Optional target Zotero library ID. Defaults to the user library when omitted.'
             },
-            q: { type: 'string', description: 'Search query (optional if colors or tags provided)' },
+            q: { type: 'string', description: 'Words or a phrase to find in notes, highlighted text, comments and tags. Optional.' },
             itemKeys: {
               type: 'array',
               items: { type: 'string' },
-              description: 'Limit search to specific items'
+              description: 'Limit search to these items or attachments'
             },
             types: {
               type: 'array',
@@ -439,7 +440,7 @@ export class StreamableMCPServer {
                 type: 'string',
                 enum: ['note', 'highlight', 'annotation', 'ink', 'text', 'image']
               },
-              description: 'Types of annotations to search'
+              description: 'Only these types: note = Zotero note, highlight, text = sticky note on a page, image = marked area, ink = drawing, annotation = underline or text box. Default: all with text, a comment or tags.'
             },
             colors: {
               type: 'array',
@@ -454,23 +455,22 @@ export class StreamableMCPServer {
             mode: {
               type: 'string',
               enum: ['standard', 'preview', 'complete', 'minimal'],
-              description: 'Content processing mode (uses user setting default if not specified)'
+              description: 'Characters per entry: minimal 500, preview 1500, standard 3000, complete all. Uses the user setting if not specified.'
             },
             maxTokens: {
               type: 'number',
-              description: 'Token budget (uses user setting default if not specified)'
+              description: 'Token budget of the response; entries beyond it follow at nextOffset. Uses the user setting if not specified.'
             },
             minRelevance: {
               type: 'number',
               minimum: 0,
               maximum: 1,
               default: 0.1,
-              description: 'Minimum relevance threshold (only applies when q is provided)'
+              description: 'Leave out less relevant results: 1 = contains the whole phrase, up to 0.7 = share of the words found'
             },
-            limit: { type: 'number', default: 15, description: 'Maximum results' },
+            limit: { type: 'number', description: 'Maximum results (default 15 to 200, depending on the mode)' },
             offset: { type: 'number', default: 0, description: 'Pagination offset' }
           },
-          description: 'Requires at least one of: q (query), colors, or tags'
         },
       },
       {
@@ -497,7 +497,7 @@ export class StreamableMCPServer {
       {
         name: 'get_annotations',
         ...readOnly,
-        description: 'Get annotations and notes for specific items with color/tag filtering. REQUIRED: provide one of itemKey, annotationId, or annotationIds (use search_library first to find the itemKey; use search_annotations to search by colors/tags across the library). Returns user\'s personal highlights and comments from PDFs. Preserve exact wording when quoting.',
+        description: 'Get the user\'s notes and annotations of one item, in reading order: highlights with their comments, sticky notes, underlines and more, from PDFs, EPUBs and snapshots. REQUIRED: one of itemKey, annotationId, or annotationIds (use search_library to find the itemKey; use search_annotations to search across the library). When metadata.pagination has nextOffset, repeat with that offset. Preserve exact wording when quoting.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -505,8 +505,8 @@ export class StreamableMCPServer {
               type: 'number',
               description: 'Optional target Zotero library ID. Defaults to the user library when omitted.'
             },
-            itemKey: { type: 'string', description: 'Get all annotations for this item' },
-            annotationId: { type: 'string', description: 'Get specific annotation by ID' },
+            itemKey: { type: 'string', description: 'Key of an item, or of one attachment to get only its annotations' },
+            annotationId: { type: 'string', description: 'Get one annotation or note in full by its id' },
             annotationIds: {
               type: 'array',
               items: { type: 'string' },
@@ -518,8 +518,7 @@ export class StreamableMCPServer {
                 type: 'string',
                 enum: ['note', 'highlight', 'annotation', 'ink', 'text', 'image']
               },
-              default: ['note', 'highlight', 'annotation'],
-              description: 'Types of annotations to include'
+              description: 'Only these types: note = Zotero note, highlight, text = sticky note on a page, image = marked area, ink = drawing, annotation = underline or text box. Default: all with text, a comment or tags.'
             },
             colors: {
               type: 'array',
@@ -534,13 +533,13 @@ export class StreamableMCPServer {
             mode: {
               type: 'string',
               enum: ['standard', 'preview', 'complete', 'minimal'],
-              description: 'Content processing mode (uses user setting default if not specified)'
+              description: 'Characters per entry: minimal 500, preview 1500, standard 3000, complete all. Uses the user setting if not specified.'
             },
             maxTokens: {
               type: 'number',
-              description: 'Token budget (uses user setting default if not specified)'
+              description: 'Token budget of the response; entries beyond it follow at nextOffset. Uses the user setting if not specified.'
             },
-            limit: { type: 'number', default: 20, description: 'Maximum results' },
+            limit: { type: 'number', description: 'Maximum results (default 15 to 200, depending on the mode)' },
             offset: { type: 'number', default: 0, description: 'Pagination offset' }
           },
           description: 'Requires either itemKey, annotationId, or annotationIds parameter'
@@ -1330,11 +1329,22 @@ export class StreamableMCPServer {
 
   private async handleToolCall(request: MCPRequest): Promise<MCPResponse> {
     const name = request.params?.name;
-    const args = request.params?.arguments ?? {};
+    let args = request.params?.arguments ?? {};
     
     try {
       let result;
-      
+
+      if ('libraryID' in args && !getToolRegistry().getTool(name)) {
+        const { libraryID, ...others } = args;
+        try {
+          args = isLibraryUnspecified(libraryID)
+            ? others
+            : { ...others, libraryID: resolveLibraryID(libraryID) };
+        } catch (error) {
+          return this.createToolResult(request, { error: (error as Error).message });
+        }
+      }
+
       switch (name) {
         case 'get_libraries':
           result = await this.callGetLibraries(args);
@@ -1352,10 +1362,6 @@ export class StreamableMCPServer {
           break;
 
         case 'search_annotations':
-          // q is optional when colors or tags filters are provided
-          if (!args?.q && !args?.colors && !args?.tags) {
-            throw new Error('Either q (query), colors, or tags filter is required');
-          }
           result = await this.callSearchAnnotations(args);
           break;
 
@@ -1367,9 +1373,6 @@ export class StreamableMCPServer {
           break;
 
         case 'get_annotations':
-          if (!args?.itemKey && !args?.annotationId && !args?.annotationIds) {
-            throw new Error('Either itemKey, annotationId, or annotationIds is required');
-          }
           result = await this.callGetAnnotations(args);
           break;
 
@@ -1651,22 +1654,20 @@ export class StreamableMCPServer {
         }
       }
 
-      // Wrap result in MCP content format with proper text type.
-      return this.createResponse(request.id ?? null, {
-        content: [
-          {
-            type: "text",
-            text: serializeToolResult(result)
-          }
-        ],
-        ...(isFailedResult(result) ? { isError: true } : {})
-      });
+      return this.createToolResult(request, result);
 
     } catch (error) {
       ztoolkit.log(`[StreamableMCP] Tool call error for ${name}: ${error}`);
       return this.createError(request.id ?? null, -32603, 
         `Error executing ${name}: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  private createToolResult(request: MCPRequest, result: unknown): MCPResponse {
+    return this.createResponse(request.id ?? null, {
+      content: [{ type: "text", text: serializeToolResult(result) }],
+      ...(isFailedResult(result) ? { isError: true } : {})
+    });
   }
 
   private async callGetLibraries(args: any): Promise<any> {
@@ -1740,10 +1741,8 @@ export class StreamableMCPServer {
   }
 
   private async callSearchAnnotations(args: any): Promise<any> {
-    const extractor = new SmartAnnotationExtractor();
     const { q, ...options } = args;
-    const result = await extractor.searchAnnotations(q, options);
-    return result;
+    return new AnnotationService().searchAnnotations(q, options);
   }
 
   private async callGetItemDetails(args: any): Promise<any> {
@@ -1801,9 +1800,7 @@ export class StreamableMCPServer {
   }
 
   private async callGetAnnotations(args: any): Promise<any> {
-    const extractor = new SmartAnnotationExtractor();
-    const result = await extractor.getAnnotations(args);
-    return result;
+    return new AnnotationService().getAnnotations(args);
   }
 
   private async callGetContent(args: any): Promise<any> {

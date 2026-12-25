@@ -327,7 +327,9 @@ export class MCPSettingsService {
     maxContentLength: number;
     maxAttachments: number;
     maxNotes: number;
+    maxAnnotationsPerRequest: number;
     includeWebpage: boolean;
+    enableCompression: boolean;
   } {
     const requested = mode || this.get('content.mode');
     const preset = this.UNIFIED_MODES[requested as keyof typeof this.UNIFIED_MODES];
@@ -338,7 +340,9 @@ export class MCPSettingsService {
             maxContentLength: this.get('custom.maxContentLength'),
             maxAttachments: this.get('custom.maxAttachments'),
             maxNotes: this.get('custom.maxNotes'),
+            maxAnnotationsPerRequest: this.get('custom.maxAnnotationsPerRequest'),
             includeWebpage: this.get('custom.includeWebpage'),
+            enableCompression: this.get('custom.enableCompression'),
           }
         : this.UNIFIED_MODES.standard);
     return {
@@ -346,7 +350,9 @@ export class MCPSettingsService {
       maxContentLength: Number(limits.maxContentLength),
       maxAttachments: Number(limits.maxAttachments),
       maxNotes: Number(limits.maxNotes),
+      maxAnnotationsPerRequest: Number(limits.maxAnnotationsPerRequest),
       includeWebpage: Boolean(limits.includeWebpage),
+      enableCompression: Boolean(limits.enableCompression),
     };
   }
 
