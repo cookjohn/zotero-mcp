@@ -11,7 +11,7 @@ import { config } from "../../package.json";
 let indexedItemsCache: Set<string> | null = null;
 let cacheTimestamp: number = 0;
 const CACHE_TTL_MS = 5000; // 5 seconds cache TTL
-let isRefreshing: boolean = false; // 防止并发刷新
+let refreshing: Promise<void> | null = null; // 防止并发刷新
 
 // Registered column data key (false means registration failed)
 let registeredDataKey: string | false | null = null;
@@ -93,27 +93,34 @@ export function unregisterSemanticIndexColumn(): void {
  * Uses cached data to avoid repeated database queries
  */
 function getItemIndexStatus(itemKey: string): string {
-  // Check if cache is valid
-  const now = Date.now();
-  if (!indexedItemsCache || (now - cacheTimestamp) > CACHE_TTL_MS) {
-    // Cache is invalid, trigger async refresh
-    refreshCacheAsync();
-    // Return unknown status while loading
-    return '-';
+  if (!refreshing && Date.now() - cacheTimestamp > CACHE_TTL_MS) {
+    void refreshAndRedraw();
   }
+  // Show what is known until the refresh is done
+  return indexedItemsCache?.has(itemKey) ? '\u2713' : '-';
+}
 
-  // Return status from cache
-  return indexedItemsCache.has(itemKey) ? '\u2713' : '-';
+async function refreshAndRedraw(): Promise<void> {
+  const before = indexedItemsCache;
+  await refreshCacheAsync();
+  const after = indexedItemsCache;
+  const isSame = before?.size === after?.size && [...(after ?? [])].every(key => before!.has(key));
+  // Redrawing asks for the status again, which must not start another round
+  if (!isSame) redrawItemTree();
 }
 
 /**
- * Refresh the indexed items cache asynchronously
- * Uses isRefreshing flag to prevent concurrent refreshes (race condition when
- * Zotero calls dataProvider for each item in the tree simultaneously)
+ * Refresh the indexed items cache. Zotero asks for the status of every row at
+ * once, so concurrent calls share one query.
  */
-async function refreshCacheAsync(): Promise<void> {
-  if (isRefreshing) return; // 防止并发刷新风暴
-  isRefreshing = true;
+function refreshCacheAsync(): Promise<void> {
+  refreshing ??= loadIndexedItems().finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+async function loadIndexedItems(): Promise<void> {
   try {
     const { getVectorStore } = require("./semantic/vectorStore");
     const vectorStore = getVectorStore();
@@ -121,13 +128,12 @@ async function refreshCacheAsync(): Promise<void> {
     // Exclude failure markers: an item recorded as 'failed:<type>' must not
     // show the indexed checkmark
     indexedItemsCache = await vectorStore.getSuccessfullyIndexedItems();
-    cacheTimestamp = Date.now();
     ztoolkit.log(`[SemanticColumn] Cache refreshed: ${indexedItemsCache?.size || 0} indexed items`);
   } catch (error) {
     ztoolkit.log(`[SemanticColumn] Failed to refresh cache: ${error}`, 'warn');
-  } finally {
-    isRefreshing = false;
   }
+  // Also after a failure, so that it is not tried again for every row
+  cacheTimestamp = Date.now();
 }
 
 /**
@@ -135,20 +141,27 @@ async function refreshCacheAsync(): Promise<void> {
  * Call this after indexing operations complete
  */
 export async function refreshSemanticColumn(): Promise<void> {
-  try {
-    await refreshCacheAsync();
+  // A query already under way may have missed the latest changes
+  await refreshing;
+  await refreshCacheAsync();
+  redrawItemTree();
+}
 
-    // Trigger ItemTree refresh if possible
+/**
+ * Redraw the item list. It keeps the values of all columns per row, so those
+ * have to be dropped as well.
+ */
+function redrawItemTree(): void {
+  try {
     // Note: This requires Zotero internals, may not be available in all versions
-    const mainWindow = Zotero.getMainWindow();
-    if (mainWindow) {
-      const itemsView = (mainWindow as any).ZoteroPane?.itemsView;
-      if (itemsView?.tree) {
-        // Invalidate the tree to trigger re-render
-        itemsView.tree.invalidate();
-        ztoolkit.log("[SemanticColumn] ItemTree invalidated for refresh");
-      }
+    const itemsView = (Zotero.getMainWindow() as any)?.ZoteroPane?.itemsView;
+    if (!itemsView?.tree) return;
+    if (itemsView.invalidateRowCache) {
+      itemsView.invalidateRowCache(true);
+    } else {
+      itemsView._rowCache = {};
     }
+    itemsView.tree.invalidate();
   } catch (error) {
     ztoolkit.log(`[SemanticColumn] Failed to refresh column: ${error}`, 'warn');
   }

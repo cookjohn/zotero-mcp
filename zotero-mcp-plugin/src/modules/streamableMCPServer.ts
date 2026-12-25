@@ -23,6 +23,8 @@ import { AnnotationService } from './annotationService';
 import { isLibraryUnspecified, openLibrary, resolveLibraryID } from './libraryId';
 import { MCPSettingsService } from './mcpSettingsService';
 import { getSemanticSearchService, SemanticSearchService } from './semantic';
+import { parseSemanticSearchArguments } from './semantic/searchArguments';
+import { parseCount } from './searchQuery';
 import { getToolRegistry } from './toolRegistry';
 import { version as pluginVersion } from '../../package.json';
 import {
@@ -894,16 +896,16 @@ export class StreamableMCPServer {
             },
             topK: {
               type: 'number',
-              description: 'Number of results to return (default: 10)'
+              description: 'Number of items to return (default: 10, max: 200)'
             },
             minScore: {
               type: 'number',
-              description: 'Minimum similarity score 0-1 (default: 0.3)'
+              description: 'Minimum similarity score 0-1 (default: 0.1). Useful values depend on the embedding model.'
             },
             language: {
               type: 'string',
               enum: ['zh', 'en', 'all'],
-              description: 'Filter by language (default: all)'
+              description: 'Search only Chinese (zh) or only other (en) text passages (default: all, whatever the language of the query)'
             }
           },
           required: ['query']
@@ -922,11 +924,11 @@ export class StreamableMCPServer {
             },
             topK: {
               type: 'number',
-              description: 'Number of similar items to return (default: 5)'
+              description: 'Number of similar items to return (default: 5, max: 200)'
             },
             minScore: {
               type: 'number',
-              description: 'Minimum similarity score 0-1 (default: 0.5)'
+              description: 'Minimum similarity score 0-1 (default: 0.3). Useful values depend on the embedding model.'
             }
           },
           required: ['itemKey']
@@ -2074,11 +2076,7 @@ export class StreamableMCPServer {
       const semanticService = getSemanticSearchService();
       await semanticService.initialize();
 
-      const results = await semanticService.search(args.query, {
-        topK: args.topK,
-        minScore: args.minScore,
-        language: args.language
-      });
+      const results = await semanticService.search(args.query, parseSemanticSearchArguments(args));
 
       const response = {
         mode: 'semantic',
@@ -2088,9 +2086,9 @@ export class StreamableMCPServer {
           extractedAt: new Date().toISOString(),
           searchMode: 'semantic',
           resultCount: results.length,
-          fallbackMode: semanticService.getIndexProgress().status === 'idle'
-            ? (await semanticService.getStats()).serviceStatus.fallbackMode
-            : false
+          ...(results.length === 0 && await semanticService.isIndexEmpty()
+            ? { message: 'The semantic index is empty. Build it in Zotero under Settings > Zotero MCP Plugin, or use search_fulltext.' }
+            : {})
         }
       };
 
@@ -2106,10 +2104,8 @@ export class StreamableMCPServer {
       const semanticService = getSemanticSearchService();
       await semanticService.initialize();
 
-      const results = await semanticService.findSimilar(args.itemKey, {
-        topK: args.topK,
-        minScore: args.minScore
-      });
+      const { topK, minScore } = parseSemanticSearchArguments(args);
+      const results = await semanticService.findSimilar(args.itemKey, { topK, minScore });
 
       const response = {
         mode: 'similar',
@@ -2181,7 +2177,8 @@ export class StreamableMCPServer {
       const vectorStore = getVectorStore();
       await vectorStore.initialize();
 
-      const { action, query, itemKeys, limit = 20, caseSensitive = false } = args;
+      const { action, query, itemKeys, caseSensitive = false } = args;
+      const limit = parseCount(args.limit, 'limit') ?? 20;
 
       switch (action) {
         case 'list': {
@@ -2205,17 +2202,18 @@ export class StreamableMCPServer {
             throw new Error('query is required for search action');
           }
 
-          const searchResults = await vectorStore.searchCachedContent(query, { limit, caseSensitive });
+          const { total, results } = await vectorStore.searchCachedContent(query, { limit, caseSensitive });
 
           return {
             action: 'search',
             query,
-            data: searchResults,
+            data: results,
             metadata: {
               extractedAt: new Date().toISOString(),
-              resultCount: searchResults.length,
+              resultCount: results.length,
+              totalMatches: total,
               caseSensitive,
-              message: `Found ${searchResults.length} items matching "${query}"`
+              message: `Found ${total} items matching "${query}"${total > results.length ? `, returning the ${results.length} with the most matches` : ''}`
             }
           };
         }

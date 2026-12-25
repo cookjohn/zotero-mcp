@@ -37,6 +37,12 @@ export interface SearchResult {
   language: string;
 }
 
+export interface CachedContentHit {
+  itemKey: string;
+  snippet: string;
+  matchCount: number;
+}
+
 export interface IndexStatus {
   itemKey: string;
   indexedAt: number;
@@ -44,7 +50,34 @@ export interface IndexStatus {
   contentHash: string;
   version: number;
   itemModified?: string;       // Item's dateModified for fast change detection
-  attachmentModified?: string; // Latest attachment dateModified
+  attachmentModified?: string; // See attachmentState.ts
+}
+
+/** What index_status records about an item, besides its key */
+export interface IndexRecord {
+  contentHash: string;
+  itemModified: string;
+  attachmentModified: string;
+}
+
+/** The stored vectors cannot be compared with those of the current model. */
+export class IndexMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'IndexMismatchError';
+  }
+
+  static forDimensions(stored: number, current: number): IndexMismatchError {
+    return new IndexMismatchError(
+      `索引的向量维度为 ${stored}，当前模型返回 ${current}，请在设置中重建索引 / The semantic index holds vectors with ${stored} dimensions, but the current embedding model returns ${current}. Rebuild the index in the preferences.`
+    );
+  }
+
+  static forModel(stored: string, current: string): IndexMismatchError {
+    return new IndexMismatchError(
+      `索引由模型 ${stored} 建立，当前模型为 ${current}，请在设置中重建索引 / The semantic index was built with the model ${stored}, but the current model is ${current}. Rebuild the index in the preferences.`
+    );
+  }
 }
 
 export interface VectorStoreStats {
@@ -74,10 +107,6 @@ export class VectorStore {
   private db: any = null;
   private initialized: boolean = false;
   private initPromise: Promise<void> | null = null;
-
-  // In-memory cache for frequently accessed vectors
-  private vectorCache: Map<string, Float32Array> = new Map();
-  private cacheMaxSize: number = 1000;
 
   // Debug: instance ID for tracking multiple instances
   private instanceId: number;
@@ -139,6 +168,7 @@ export class VectorStore {
       ztoolkit.log('[VectorStore] Initialized successfully');
     } catch (error) {
       ztoolkit.log(`[VectorStore] Initialization failed: ${error}`, 'error');
+      this.initPromise = null; // try again on the next call
       throw error;
     }
   }
@@ -374,6 +404,9 @@ export class VectorStore {
       ON vectors_f32(item_key)
     `);
 
+    // What the index as a whole was built with, e.g. the embedding model
+    await this.db.queryAsync(`CREATE TABLE IF NOT EXISTS index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+
     // Migration: move float32 vectors from embeddings to vectors_f32
     await this.migrateFloat32ToSeparateTable();
 
@@ -434,14 +467,30 @@ export class VectorStore {
   }
 
   /**
-   * Insert a single vector with Int8 quantization for optimized search.
-   * Float32 vector is stored in vectors_f32 table; embeddings table gets empty blob placeholder.
+   * Replace everything stored for an item: its vectors and its status row.
+   * One transaction, so an interrupted update never leaves the item without
+   * the vectors it had before.
    */
-  async insertVector(record: VectorRecord): Promise<void> {
+  async replaceItemVectors(itemKey: string, records: VectorRecord[], status: IndexRecord): Promise<void> {
     await this.ensureInitialized();
 
-    ztoolkit.log(`[VectorStore] insertVector: ${record.itemKey}_${record.chunkId}, dims=${record.vector.length}, lang=${record.language}`);
+    await this.db.executeTransaction(async () => {
+      await this.db.queryAsync(`DELETE FROM embeddings WHERE item_key = ?`, [itemKey]);
+      await this.db.queryAsync(`DELETE FROM vectors_f32 WHERE item_key = ?`, [itemKey]);
+      for (const record of records) {
+        await this.insertVectorRow(record);
+      }
+      await this.updateIndexStatus(itemKey, records.length, status.contentHash, status.itemModified, status.attachmentModified);
+    });
 
+    ztoolkit.log(`[VectorStore] Stored ${records.length} vectors for item: ${itemKey}`);
+  }
+
+  /**
+   * Write one vector. Float32 data goes to vectors_f32; the embeddings table
+   * gets the Int8 version that search() scans.
+   */
+  private async insertVectorRow(record: VectorRecord): Promise<void> {
     const vectorBlob = this.float32ArrayToBuffer(record.vector);
 
     // Pre-compute Int8 quantized vector and norm for optimized search
@@ -467,52 +516,6 @@ export class VectorStore {
       record.chunkId,
       vectorBlob
     ]);
-
-    // Update cache
-    const cacheKey = `${record.itemKey}_${record.chunkId}`;
-    this.updateCache(cacheKey, record.vector);
-  }
-
-  /**
-   * Insert multiple vectors in a transaction with Int8 quantization.
-   * Float32 vectors are stored in vectors_f32 table; embeddings table gets empty blob placeholder.
-   */
-  async insertVectorsBatch(records: VectorRecord[]): Promise<void> {
-    if (records.length === 0) return;
-
-    await this.ensureInitialized();
-
-    await this.db.executeTransaction(async () => {
-      for (const record of records) {
-        const vectorBlob = this.float32ArrayToBuffer(record.vector);
-
-        // Pre-compute Int8 quantized vector and norm for optimized search
-        const quantized = this.quantizeWithNorm(record.vector);
-        // Encode Int8 data as base64 string for reliable SQLite storage
-        const int8Base64 = this.int8ArrayToBase64(quantized.int8Data);
-
-        // Write int8 + metadata to embeddings (vector column = empty blob placeholder)
-        await this.db.queryAsync(`INSERT OR REPLACE INTO embeddings (item_key, chunk_id, vector, language, chunk_text, dimensions, vector_int8, vector_scale, vector_norm) VALUES (?, ?, x'', ?, ?, ?, ?, ?, ?)`, [
-          record.itemKey,
-          record.chunkId,
-          record.language,
-          record.chunkText || '',
-          record.vector.length,
-          int8Base64,
-          quantized.scale,
-          quantized.norm
-        ]);
-
-        // Write float32 vector to separate table
-        await this.db.queryAsync(`INSERT OR REPLACE INTO vectors_f32 (item_key, chunk_id, vector) VALUES (?, ?, ?)`, [
-          record.itemKey,
-          record.chunkId,
-          vectorBlob
-        ]);
-      }
-    });
-
-    ztoolkit.log(`[VectorStore] Inserted ${records.length} vectors with Int8 quantization`);
   }
 
   /**
@@ -535,18 +538,21 @@ export class VectorStore {
       language?: 'zh' | 'en' | 'all';
       itemKeys?: string[];
       minScore?: number;
+      /** Leaves out the items it returns false for */
+      accept?: (itemKey: string) => boolean;
     } = {}
   ): Promise<SearchResult[]> {
     await this.ensureInitialized();
 
-    const { topK = 10, language = 'all', itemKeys, minScore = 0 } = options;
+    const { topK = 10, language = 'all', itemKeys, minScore = 0, accept } = options;
     const startTime = Date.now();
 
     ztoolkit.log(`[VectorStore] search() start: instanceId=${this.instanceId}, topK=${topK}, lang=${language}, minScore=${minScore}, queryDims=${queryVector.length}`);
 
     // Build query conditions
-    const conditions: string[] = ['1=1'];
-    const params: any[] = [];
+    // Vectors of different dimensions cannot be compared
+    const conditions: string[] = ['dimensions = ?'];
+    const params: any[] = [queryVector.length];
 
     if (language !== 'all') {
       conditions.push('language = ?');
@@ -573,18 +579,11 @@ export class VectorStore {
 
     if (!totalCount || totalCount === 0) {
       ztoolkit.log(`[VectorStore] search() no vectors found`);
-      return [];
-    }
-
-    // Check stored vector dimensions - if they don't match query dimensions, search will fail
-    const storedDimsRow = await this.db.queryAsync(`SELECT dimensions FROM embeddings WHERE ${whereClause} LIMIT 1`, params);
-    if (storedDimsRow && storedDimsRow.length > 0) {
-      const storedDims = storedDimsRow[0].dimensions;
-      if (storedDims !== queryVector.length) {
-        ztoolkit.log(`[VectorStore] CRITICAL: Dimension mismatch! Query=${queryVector.length}, Stored=${storedDims}. You need to re-index with the current embedding model.`, 'error');
-        // Return empty results with a clear error - vectors of different dimensions cannot be compared
-        return [];
+      const storedDims = await this.getStoredDimensions();
+      if (storedDims !== null && storedDims !== queryVector.length) {
+        throw IndexMismatchError.forDimensions(storedDims, queryVector.length);
       }
+      return [];
     }
 
     // Check if Int8 data is available (for backward compatibility)
@@ -615,6 +614,7 @@ export class VectorStore {
 
 
     const topResults: SearchResult[] = [];
+    const accepted = new Map<string, boolean>();
 
     // Track debug info for first few vectors
     let debugSampleCount = 0;
@@ -650,6 +650,14 @@ export class VectorStore {
 
       // Process this batch
       for (const row of rows) {
+        if (accept) {
+          let keep = accepted.get(row.item_key);
+          if (keep === undefined) {
+            keep = accept(row.item_key);
+            accepted.set(row.item_key, keep);
+          }
+          if (!keep) continue;
+        }
         try {
           let score: number;
 
@@ -779,45 +787,63 @@ export class VectorStore {
   }
 
   /**
-   * Get all indexed item keys
-   */
-  async getIndexedItems(): Promise<Set<string>> {
-    await this.ensureInitialized();
-
-    // IMPORTANT: Single-line query to avoid Zotero queryAsync bug with multi-line SQL
-    const rows = await this.db.queryAsync(`SELECT item_key FROM index_status`);
-
-    // Zotero's queryAsync returns undefined when no rows found
-    if (!rows || rows.length === 0) {
-      return new Set();
-    }
-
-    return new Set(rows.map((r: any) => r.item_key));
-  }
-
-  /**
    * Bulk-load index_status change-detection fields for incremental build
    * selection (#100)
    */
-  async getIndexStatusMap(): Promise<Map<string, { contentHash: string; itemModified: string | null; attachmentModified: string | null }>> {
+  async getIndexStatusMap(): Promise<Map<string, { contentHash: string; indexedAt: number; itemModified: string | null; attachmentModified: string | null }>> {
     await this.ensureInitialized();
 
     // IMPORTANT: Single-line query to avoid Zotero queryAsync bug with multi-line SQL
-    const rows = await this.db.queryAsync(`SELECT item_key, content_hash, item_modified, attachment_modified FROM index_status`);
+    const rows = await this.db.queryAsync(`SELECT item_key, content_hash, indexed_at, item_modified, attachment_modified FROM index_status`);
 
-    const map = new Map<string, { contentHash: string; itemModified: string | null; attachmentModified: string | null }>();
+    const map = new Map<string, { contentHash: string; indexedAt: number; itemModified: string | null; attachmentModified: string | null }>();
     if (rows && rows.length > 0) {
       for (const r of rows) {
-        map.set(r.item_key, { contentHash: r.content_hash, itemModified: r.item_modified, attachmentModified: r.attachment_modified });
+        map.set(r.item_key, {
+          contentHash: r.content_hash,
+          indexedAt: Number(r.indexed_at) || 0,
+          itemModified: r.item_modified,
+          attachmentModified: r.attachment_modified
+        });
       }
     }
     return map;
   }
 
   /**
+   * Every item key the database holds anything about
+   */
+  async getStoredItemKeys(): Promise<string[]> {
+    await this.ensureInitialized();
+
+    const rows = await this.db.queryAsync(`SELECT item_key FROM index_status UNION SELECT item_key FROM embeddings UNION SELECT item_key FROM content_cache`);
+    return (rows || []).map((r: any) => r.item_key);
+  }
+
+  /**
+   * Dimensions of the stored vectors, null for an empty index
+   */
+  async getStoredDimensions(): Promise<number | null> {
+    await this.ensureInitialized();
+    return (await this.db.valueQueryAsync(`SELECT dimensions FROM embeddings LIMIT 1`)) || null;
+  }
+
+  /**
+   * The embedding model the index was built with, null if unknown
+   */
+  async getIndexModel(): Promise<string | null> {
+    await this.ensureInitialized();
+    return (await this.db.valueQueryAsync(`SELECT value FROM index_meta WHERE key = 'model'`)) || null;
+  }
+
+  async setIndexModel(model: string): Promise<void> {
+    await this.ensureInitialized();
+    await this.db.queryAsync(`INSERT OR REPLACE INTO index_meta (key, value) VALUES ('model', ?)`, [model]);
+  }
+
+  /**
    * Get item keys that were actually indexed (excludes 'failed:<type>'
-   * markers) — for UI display, unlike getIndexedItems which the build
-   * filter uses to skip both indexed and known-failed items
+   * markers) — for UI display
    */
   async getSuccessfullyIndexedItems(): Promise<Set<string>> {
     await this.ensureInitialized();
@@ -883,6 +909,30 @@ export class VectorStore {
     };
   }
 
+  async hasVectors(itemKey: string): Promise<boolean> {
+    await this.ensureInitialized();
+    return !!(await this.db.valueQueryAsync(`SELECT 1 FROM embeddings WHERE item_key = ? LIMIT 1`, [itemKey]));
+  }
+
+  /**
+   * Mark an item as failed so that builds skip it until it changes or the
+   * user retries it. Vectors from an earlier build stay searchable.
+   */
+  async markItemFailed(itemKey: string, status: IndexRecord): Promise<void> {
+    await this.ensureInitialized();
+
+    const chunkCount = await this.db.valueQueryAsync(`SELECT COUNT(*) FROM embeddings WHERE item_key = ?`, [itemKey]);
+    await this.updateIndexStatus(itemKey, chunkCount || 0, status.contentHash, status.itemModified, status.attachmentModified);
+  }
+
+  /**
+   * Record the attachment state of an item that needed no indexing
+   */
+  async updateAttachmentState(itemKey: string, attachmentModified: string): Promise<void> {
+    await this.ensureInitialized();
+    await this.db.queryAsync(`UPDATE index_status SET attachment_modified = ? WHERE item_key = ?`, [attachmentModified, itemKey]);
+  }
+
   /**
    * Update index status for an item (with optional timestamps)
    */
@@ -900,40 +950,6 @@ export class VectorStore {
       (item_key, indexed_at, version, chunk_count, content_hash, item_modified, attachment_modified)
       VALUES (?, strftime('%s', 'now'), 1, ?, ?, ?, ?)
     `, [itemKey, chunkCount, contentHash, itemModified || null, attachmentModified || null]);
-  }
-
-  /**
-   * Check if item needs re-indexing by timestamp (fast check, no content extraction needed)
-   * Returns: true if needs reindex, false if timestamps unchanged
-   */
-  async needsReindexByTimestamp(
-    itemKey: string,
-    itemModified: string,
-    attachmentModified: string
-  ): Promise<boolean> {
-    const status = await this.getIndexStatus(itemKey);
-
-    // No existing index, needs indexing
-    if (!status) return true;
-
-    // No stored timestamps (old data), needs re-check with content hash
-    if (!status.itemModified || !status.attachmentModified) return true;
-
-    // Compare timestamps
-    if (status.itemModified !== itemModified) return true;
-    if (status.attachmentModified !== attachmentModified) return true;
-
-    // Timestamps unchanged, no need to reindex
-    return false;
-  }
-
-  /**
-   * Check if item needs re-indexing by content hash
-   */
-  async needsReindex(itemKey: string, contentHash: string): Promise<boolean> {
-    const status = await this.getIndexStatus(itemKey);
-    if (!status) return true;
-    return status.contentHash !== contentHash;
   }
 
   // ============ Content Cache Methods ============
@@ -969,15 +985,6 @@ export class VectorStore {
   }
 
   /**
-   * Delete cached content for an item
-   */
-  async deleteCachedContent(itemKey: string): Promise<void> {
-    await this.ensureInitialized();
-
-    await this.db.queryAsync(`DELETE FROM content_cache WHERE item_key = ?`, [itemKey]);
-  }
-
-  /**
    * Get all cached content item keys with metadata
    */
   async listCachedContent(): Promise<Array<{
@@ -1003,16 +1010,13 @@ export class VectorStore {
 
   /**
    * Full-text search within cached content
-   * Returns items whose content contains the search term
+   * Returns the items whose content contains the search term, most matches
+   * first, and how many there are in total
    */
   async searchCachedContent(
     searchTerm: string,
     options: { limit?: number; caseSensitive?: boolean } = {}
-  ): Promise<Array<{
-    itemKey: string;
-    snippet: string;
-    matchCount: number;
-  }>> {
+  ): Promise<{ total: number; results: CachedContentHit[] }> {
     await this.ensureInitialized();
 
     const { limit = 20, caseSensitive = false } = options;
@@ -1030,29 +1034,33 @@ export class VectorStore {
     const condition = words.map(() => `${column} LIKE ? ESCAPE '\\'`).join(' AND ');
     const likeParams = words.map(word => `%${word.replace(/[\\%_]/g, '\\$&')}%`);
 
-    // IMPORTANT: Single-line query to avoid Zotero queryAsync bug with multi-line SQL
-    const rows = await this.db.queryAsync(`SELECT item_key, full_content FROM content_cache WHERE ${condition} LIMIT ?`, [...likeParams, Math.max(limit * 2, 200)]);
+    // Every match has to be read, since the items with the most matches come
+    // first. Pages keep the texts from filling the memory all at once.
+    const PAGE_SIZE = 50;
+    const results: CachedContentHit[] = [];
+    let lastKey = '';
+    for (;;) {
+      // IMPORTANT: Single-line query to avoid Zotero queryAsync bug with multi-line SQL
+      const rows = await this.db.queryAsync(`SELECT item_key, full_content FROM content_cache WHERE item_key > ? AND ${condition} ORDER BY item_key LIMIT ?`, [lastKey, ...likeParams, PAGE_SIZE]);
+      if (!rows || rows.length === 0) break;
 
-    if (!rows || rows.length === 0) return [];
-
-    const results: Array<{ itemKey: string; snippet: string; matchCount: number }> = [];
-
-    for (const row of rows) {
-      const content: string = row.full_content;
-      const { count, matches } = findMatches(content, pattern, 100, 1);
-      if (count === 0) continue;
-      const { context, position, match } = matches[0];
-      results.push({
-        itemKey: row.item_key,
-        snippet: `${position > 100 ? '...' : ''}${context}${position + match.length + 100 < content.length ? '...' : ''}`,
-        matchCount: count
-      });
+      for (const row of rows) {
+        const content: string = row.full_content;
+        const { count, matches } = findMatches(content, pattern, 100, 1);
+        if (count === 0) continue;
+        const { context, position, match } = matches[0];
+        results.push({
+          itemKey: row.item_key,
+          snippet: `${position > 100 ? '...' : ''}${context}${position + match.length + 100 < content.length ? '...' : ''}`,
+          matchCount: count
+        });
+      }
+      if (rows.length < PAGE_SIZE) break;
+      lastKey = rows[rows.length - 1].item_key;
     }
 
-    // Sort by match count descending
     results.sort((a, b) => b.matchCount - a.matchCount);
-
-    return results.slice(0, limit);
+    return { total: results.length, results: results.slice(0, limit) };
   }
 
   /**
@@ -1114,13 +1122,6 @@ export class VectorStore {
       }
     });
 
-    // Clear cache entries
-    for (const key of this.vectorCache.keys()) {
-      if (key.startsWith(`${itemKey}_`)) {
-        this.vectorCache.delete(key);
-      }
-    }
-
     const cacheMsg = deleteContentCache ? 'including content cache' : 'content cache preserved';
     ztoolkit.log(`[VectorStore] Deleted vectors for item: ${itemKey} (${cacheMsg})`);
   }
@@ -1163,7 +1164,6 @@ export class VectorStore {
       ztoolkit.log(`[VectorStore] clear() retry result: embeddings=${finalEmbeddings}, index_status=${finalIndex}`);
     }
 
-    this.vectorCache.clear();
     // Note: content_cache is preserved as full-text database
 
     // VACUUM to reclaim disk space (DELETE only marks pages as free)
@@ -1201,8 +1201,6 @@ export class VectorStore {
     const afterIndex = await this.db.valueQueryAsync(`SELECT COUNT(*) FROM index_status`);
     const afterCache = await this.db.valueQueryAsync(`SELECT COUNT(*) FROM content_cache`);
     ztoolkit.log(`[VectorStore] clearAll() completed: embeddings=${afterEmbeddings}, vectors_f32=${afterF32}, index_status=${afterIndex}, content_cache=${afterCache}`);
-
-    this.vectorCache.clear();
 
     // VACUUM to reclaim disk space (DELETE only marks pages as free)
     try {
@@ -1787,20 +1785,6 @@ export class VectorStore {
   }
 
   /**
-   * Update LRU cache
-   */
-  private updateCache(key: string, vector: Float32Array): void {
-    // Simple LRU: remove oldest when cache is full
-    if (this.vectorCache.size >= this.cacheMaxSize) {
-      const firstKey = this.vectorCache.keys().next().value;
-      if (firstKey) {
-        this.vectorCache.delete(firstKey);
-      }
-    }
-    this.vectorCache.set(key, vector);
-  }
-
-  /**
    * Migrate existing vectors to Int8 format
    * Call this to enable optimized search on existing indexed data
    * @returns Number of vectors migrated
@@ -1958,8 +1942,6 @@ export class VectorStore {
     this.db = null;
     this.initialized = false;
     this.initPromise = null;
-    this.vectorCache.clear();
-
     // Close database asynchronously (fire and forget)
     if (db) {
       try {

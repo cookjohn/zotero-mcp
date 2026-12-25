@@ -1339,7 +1339,6 @@ function bindSemanticStatsSettings(doc: Document) {
 
   let isIndexing = false;
   let progressUpdateInterval: ReturnType<typeof setInterval> | null = null;
-  let lastErrorInfo: { message: string; type: string; retryable: boolean } | null = null;
   let messageTimeout: ReturnType<typeof setTimeout> | null = null;
 
   // Load stats on page load
@@ -1480,79 +1479,22 @@ function bindSemanticStatsSettings(doc: Document) {
       const { getSemanticSearchService } = require("./semantic");
       const semanticService = getSemanticSearchService();
 
-      // Check current status
-      const progress = semanticService.getIndexProgress();
-
-      // Clear error info since we're resuming
-      lastErrorInfo = null;
-
       // Hide any error message displayed
       if (messageEl) messageEl.style.display = "none";
 
       // Reset status display color
       if (statusEl) statusEl.style.color = "";
 
-      // Check if this is a resume after restart or error (no active build process)
-      // We detect this by checking if isIndexing is false but status is paused/error
-      if (!isIndexing && (progress.status === 'paused' || progress.status === 'error')) {
-        // Resume after restart/error - need to start a new build process
-        ztoolkit.log(`[PreferenceScript] Resuming index after ${progress.status} - starting new build process`);
-        isIndexing = true;
-
-        // Reset the paused/error state
-        semanticService.resumeIndex();
-        updateControlButtons('indexing');
-        showMessage(getString("pref-semantic-index-started" as any) || "Indexing resumed...", "info");
-
-        // Show progress UI
-        if (progressContainer) progressContainer.style.display = "block";
-
-        // Start progress updates
-        startProgressUpdates();
-
-        // Start a new build (not rebuild) to continue from where we left off
-        const resumeResult = await semanticService.buildIndex({
-          rebuild: false,  // Don't rebuild, just continue with unindexed items
-          onProgress: (p: any) => {
-            updateProgress(p);
-            if (p.status === 'completed' || p.status === 'aborted') {
-              stopProgressUpdates();
-              updateControlButtons('idle');
-              isIndexing = false;
-              loadSemanticStats();
-
-              if (p.status === 'completed') {
-                // Check if there are any failed items
-                const failedItems = semanticService.getFailedItems();
-                if (failedItems.length > 0) {
-                  showMessage(
-                    `${getString("pref-semantic-index-completed" as any) || "Indexing completed"} (${failedItems.length} ${getString("pref-semantic-index-failed-items" as any) || "items failed"})`,
-                    "warning"
-                  );
-                } else {
-                  showMessage(getString("pref-semantic-index-completed" as any) || "Indexing completed!", "success");
-                }
-              }
-            }
-            // Note: error state is handled by the error callback, not here
-          }
-        });
-        if (resumeResult.status === 'busy') {
-          // The original build promise (from before the pane was reopened) is
-          // still alive and was unparked by resumeIndex() above; our duplicate
-          // buildIndex call was rejected by the guard, so its onProgress will
-          // never fire. Let the polling interval drive the UI instead of
-          // leaving isIndexing stuck true forever.
-          ztoolkit.log('[PreferenceScript] Resume unparked an existing build; relying on progress polling');
-          isIndexing = false;
-        }
-      } else {
-        // Normal resume during active session
-        semanticService.resumeIndex();
+      semanticService.resumeIndex();
+      if (semanticService.isBuildActive()) {
         updateControlButtons('indexing');
         showMessage(getString("pref-semantic-index-started" as any) || "Indexing resumed...", "info");
         // Restart progress updates (they were stopped when pausing)
         startProgressUpdates();
+      } else {
+        // The build ended with the last session: start one for what is left
+        isIndexing = false;
+        await startIndexing(false);
       }
     } catch (error) {
       ztoolkit.log(`[PreferenceScript] Failed to resume indexing: ${error}`, "warn");
@@ -1652,8 +1594,7 @@ function bindSemanticStatsSettings(doc: Document) {
       } else if (result.status === 'aborted') {
         showMessage(getString("pref-semantic-index-aborted" as any) || "Indexing aborted", "warning");
       } else if (result.status === 'error') {
-        // Error is already shown by the error callback, but show additional info if available
-        if (result.error && !lastErrorInfo) {
+        if (result.error) {
           showMessage(getString("pref-semantic-index-error" as any) + `: ${result.error}`, "error");
         }
       }
@@ -1774,7 +1715,7 @@ function bindSemanticStatsSettings(doc: Document) {
 
         // Update control buttons based on status
         if (progressUpdateInterval) {
-          if (progress.status === 'paused' || progress.status === 'error') {
+          if (progress.status === 'paused') {
             updateControlButtons('paused');
           } else if (progress.status === 'indexing') {
             updateControlButtons('indexing');
@@ -1836,11 +1777,11 @@ function bindSemanticStatsSettings(doc: Document) {
       if (dbSizeEl) dbSizeEl.textContent = stats.indexStats.dbSizeBytes ? formatSize(stats.indexStats.dbSizeBytes) : '-';
       if (dimensionsEl) {
         if (stats.indexStats.storedDimensions) {
-          // Get configured dimensions from prefs to show comparison
-          const configuredDims = Zotero.Prefs.get("extensions.zotero.zotero-mcp-plugin.embedding.dimensions", true);
-          const configuredDimsNum = configuredDims ? parseInt(String(configuredDims), 10) : null;
-          if (configuredDimsNum && configuredDimsNum !== stats.indexStats.storedDimensions) {
-            dimensionsEl.textContent = `${stats.indexStats.storedDimensions} (${getString("pref-semantic-stats-dimensions-mismatch" as any) || "mismatch"}: ${configuredDims})`;
+          // Compare with what the current model returned last
+          const { getEmbeddingService } = require("./semantic/embeddingService");
+          const currentDims = getEmbeddingService().getDetectedDimensions();
+          if (currentDims && currentDims !== stats.indexStats.storedDimensions) {
+            dimensionsEl.textContent = `${stats.indexStats.storedDimensions} (${getString("pref-semantic-stats-dimensions-mismatch" as any) || "mismatch"}: ${currentDims})`;
             dimensionsEl.style.color = "var(--color-error)";
           } else {
             dimensionsEl.textContent = String(stats.indexStats.storedDimensions);
@@ -1866,29 +1807,21 @@ function bindSemanticStatsSettings(doc: Document) {
         if (progressContainer) progressContainer.style.display = "block";
         updateProgress(stats.indexProgress);
 
-        if (stats.indexProgress.status === 'error') {
-          // Show error state - display error message and allow resume
-          updateControlButtons('paused');  // Show resume button for retry
+        const { status, error } = stats.indexProgress;
+        // A paused build can be resumed. After an error the build is over, and
+        // the way out can be any of the other buttons, e.g. Rebuild.
+        updateControlButtons(status === 'error' ? 'idle' : status);
+        if (error) {
           if (statusEl) {
-            // Include error message in status if available
-            const errorStatus = getStatusText('error');
-            if (stats.indexProgress.error) {
-              statusEl.textContent = `${errorStatus}: ${stats.indexProgress.error}`;
-            } else {
-              statusEl.textContent = errorStatus;
-            }
+            statusEl.textContent = `${getStatusText('error')}: ${error}`;
             statusEl.style.color = "var(--msg-error-text)";
           }
-          // Also show error message in message area if available
-          if (stats.indexProgress.error) {
-            const retryHint = stats.indexProgress.errorRetryable !== false
-              ? ` (${getString("pref-semantic-index-error-retry-hint" as any) || "Click Resume to retry"})`
-              : '';
-            showMessage(stats.indexProgress.error + retryHint, "error");
-          }
-        } else {
-          updateControlButtons(stats.indexProgress.status as 'indexing' | 'paused');
-          if (statusEl) statusEl.style.color = "";
+          const retryHint = status === 'paused'
+            ? ` (${getString("pref-semantic-index-error-retry-hint" as any) || "Click Resume to retry"})`
+            : '';
+          showMessage(error + retryHint, "error");
+        } else if (statusEl) {
+          statusEl.style.color = "";
         }
 
         isIndexing = stats.indexProgress.status === 'indexing';
@@ -2001,22 +1934,17 @@ function bindSemanticStatsSettings(doc: Document) {
           return originalMessage || 'Unknown error';
         };
 
-        // Store error info for display and potential retry
-        lastErrorInfo = {
-          message: getLocalizedErrorMessage(error.type || 'unknown', error.message),
-          type: error.type || 'unknown',
-          retryable: error.retryable !== false
-        };
-
         // Stop progress updates
         stopProgressUpdates();
 
-        // Update UI to show error state
-        updateControlButtons('paused');
+        // Update UI to show error state. Builds started from a menu or in the
+        // background end here; only a paused one can be resumed.
+        const isPaused = semanticService.getIndexProgress().status === 'paused';
+        updateControlButtons(isPaused ? 'paused' : 'idle');
 
         // Show error message with retry hint
-        const errorMsg = lastErrorInfo.message;
-        const retryHint = lastErrorInfo.retryable
+        const errorMsg = getLocalizedErrorMessage(error.type || 'unknown', error.message);
+        const retryHint = isPaused
           ? ` (${getString("pref-semantic-index-error-retry-hint" as any) || "Click Resume to retry"})`
           : '';
         showMessage(errorMsg + retryHint, "error");

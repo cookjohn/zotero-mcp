@@ -37,7 +37,7 @@ export type EmbeddingErrorType =
   | 'payload_too_large' // Payload too large (413)
   | 'model_retired'   // Model retired / removed (410 Gone)
   | 'server'          // Server error (5xx)
-  | 'config'          // Configuration error (API not configured)
+  | 'config'          // Configuration error (API not configured, wrong address or model)
   | 'paused'          // Indexing was paused by user
   | 'unknown';        // Other errors
 
@@ -51,6 +51,8 @@ export class EmbeddingAPIError extends Error {
   public readonly retryable: boolean;
   public readonly retryAfterMs?: number;
   public readonly originalError: any;
+  /** What the provider said about the error, if anything */
+  public readonly detail?: string;
 
   constructor(
     message: string,
@@ -60,6 +62,7 @@ export class EmbeddingAPIError extends Error {
       retryable?: boolean;
       retryAfterMs?: number;
       originalError?: any;
+      detail?: string;
     } = {}
   ) {
     super(message);
@@ -69,12 +72,18 @@ export class EmbeddingAPIError extends Error {
     this.retryable = options.retryable ?? (type === 'network' || type === 'rate_limit' || type === 'server' || type === 'payload_too_large');
     this.retryAfterMs = options.retryAfterMs;
     this.originalError = options.originalError;
+    this.detail = options.detail;
   }
 
   /**
    * Get user-friendly error message (bilingual)
    */
   getUserMessage(): string {
+    const message = this.getTypeMessage();
+    return this.detail ? `${message} (${this.detail})` : message;
+  }
+
+  private getTypeMessage(): string {
     switch (this.type) {
       case 'network':
         return '网络连接失败，请检查网络后点击继续 / Network connection failed, please check network and click Resume';
@@ -84,6 +93,9 @@ export class EmbeddingAPIError extends Error {
       case 'auth':
         if (this.statusCode === 403) {
           return 'API 访问被拒绝 (403)，可能原因：1) API Key 无效 2) 账户配额用尽 3) 账户余额不足。请检查 API 服务商后台 / Access denied (403): Invalid API Key, quota exceeded, or insufficient balance. Please check your API provider dashboard';
+        }
+        if (this.statusCode === 402 || this.statusCode === 429) {
+          return `API 账户余额不足或配额用尽 (${this.statusCode}) / Insufficient balance or quota exceeded (${this.statusCode})`;
         }
         return 'API 认证失败 (401)，请检查 API Key 设置 / Authentication failed (401), please check API Key';
       case 'invalid_request':
@@ -95,6 +107,9 @@ export class EmbeddingAPIError extends Error {
       case 'server':
         return 'API 服务器错误，请稍后重试 / API server error, please try again later';
       case 'config':
+        if (this.statusCode) {
+          return `接口地址或模型名称不正确 (HTTP ${this.statusCode}) / Wrong API address or model name (HTTP ${this.statusCode})`;
+        }
         return 'API 未配置，请先配置 Embedding API / API not configured, please configure Embedding API first';
       case 'paused':
         return '索引已暂停 / Indexing paused by user';
@@ -189,6 +204,9 @@ const PREF_TIMEOUT_SECONDS = 'extensions.zotero.zotero-mcp-plugin.embedding.time
 const MIN_TIMEOUT_SECONDS = 5;
 const MAX_TIMEOUT_SECONDS = 600;
 
+// Longer waits asked for by the server are reported instead of sat out
+const MAX_RATE_LIMIT_WAIT_MS = 120000;
+
 // Preference keys for rate limit and usage stats
 const PREF_RPM = 'extensions.zotero.zotero-mcp-plugin.embedding.rpm';
 const PREF_TPM = 'extensions.zotero.zotero-mcp-plugin.embedding.tpm';
@@ -220,9 +238,6 @@ export class EmbeddingService {
 
   // Auto-detected dimensions from API response
   private detectedDimensions: number | null = null;
-
-  // Auto-detected API provider type
-  private detectedProvider: ApiProviderType | null = null;
 
   constructor(config: Partial<EmbeddingConfig> = {}) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -318,9 +333,7 @@ export class EmbeddingService {
     if (this.config.apiProvider && this.config.apiProvider !== 'auto') {
       return this.config.apiProvider;
     }
-    if (this.detectedProvider) {
-      return this.detectedProvider;
-    }
+    // Worked out from the address every time: it can change in the settings
     return EmbeddingService.detectApiProvider(this.config.apiBase);
   }
 
@@ -443,6 +456,7 @@ export class EmbeddingService {
     } catch (error) {
       this.status.lastError = String(error);
       ztoolkit.log(`[EmbeddingService] Initialization failed: ${error}`, 'error');
+      this.initPromise = null; // try again on the next call
       throw error;
     }
   }
@@ -505,14 +519,6 @@ export class EmbeddingService {
     } catch (e) {
       ztoolkit.log(`[EmbeddingService] Failed to save detected dimensions: ${e}`, 'warn');
     }
-  }
-
-  /**
-   * Get the actual dimensions that will be used for embeddings
-   * Returns detected dimensions if available, otherwise configured dimensions
-   */
-  getActualDimensions(): number | null {
-    return this.detectedDimensions || this.config.dimensions || null;
   }
 
   /**
@@ -1059,71 +1065,78 @@ export class EmbeddingService {
    */
   private detectErrorType(error: any, responseBody?: string): { type: EmbeddingErrorType; retryAfterMs?: number } {
     const errorMsg = String(error.message || error).toLowerCase();
-    // Combined text for size/overflow checks only — the network patterns
-    // below must not match words inside a provider's HTTP error payload
     const fullMsg = (errorMsg + ' ' + (responseBody || '')).toLowerCase();
     const statusCode = error.status || error.statusCode || error.xmlhttp?.status;
 
-    // Network errors - check error message patterns
-    const networkErrorPatterns = [
-      'network', 'timeout', 'econnrefused', 'enotfound', 'econnreset',
-      'etimedout', 'ehostunreach', 'enetunreach', 'socket',
-      'ns_error_net', 'connection refused', 'dns', 'getaddrinfo',
-      'unable to connect', 'fetch failed', 'aborted'
-    ];
-
-    for (const pattern of networkErrorPatterns) {
-      if (errorMsg.includes(pattern)) {
-        return { type: 'network' };
-      }
-    }
-
-    // HTTP status code based detection
+    // The server answered. Decide by the status alone: Zotero's message holds
+    // the address and the response body, where words like "network" or
+    // "timeout" say nothing about the connection.
     if (statusCode) {
       if (statusCode === 429) {
-        let retryAfterMs = 60000; // default 60s
-        if (error.headers?.['retry-after']) {
-          retryAfterMs = parseInt(error.headers['retry-after'], 10) * 1000;
+        // Waiting does not help when the account has run out
+        if (/insufficient_quota|exceeded your current quota|insufficient balance/.test(fullMsg)) {
+          return { type: 'auth' };
         }
-        return { type: 'rate_limit', retryAfterMs };
+        return { type: 'rate_limit', retryAfterMs: this.getRetryAfterMs(error) };
       }
       if (statusCode === 413) {
         return { type: 'payload_too_large' };
       }
-      if (statusCode === 401 || statusCode === 403) {
+      if (statusCode === 401 || statusCode === 402 || statusCode === 403) {
         return { type: 'auth' };
+      }
+      if (statusCode === 404 || statusCode === 405) {
+        // Wrong address, or a model the server does not have
+        return { type: 'config' };
+      }
+      if (statusCode === 408) {
+        return { type: 'network' };
       }
       if (statusCode === 410) {
         return { type: 'model_retired' };
       }
-      if (statusCode === 400) {
-        // Some providers (dashscope, ollama's OpenAI-compatible endpoint)
-        // report context/token overflow as 400 instead of 413; classify it
-        // as payload_too_large so embedBatch can split/truncate instead of failing
-        if (this.isContextOverflowMessage(fullMsg)) {
-          return { type: 'payload_too_large' };
-        }
+      // Some providers (dashscope, Ollama) report an input that is too long as
+      // 400 or 500 instead of 413; classify it as payload_too_large so
+      // embedBatch can split or truncate the text instead of failing
+      if (this.isContextOverflowMessage(fullMsg)) {
+        return { type: 'payload_too_large' };
+      }
+      if (statusCode === 400 || statusCode === 422) {
         return { type: 'invalid_request' };
       }
       if (statusCode >= 500) {
         return { type: 'server' };
       }
+      return { type: 'unknown' };
     }
 
-    // Check for auth-related messages
-    if (errorMsg.includes('unauthorized') || errorMsg.includes('invalid api key') ||
-        errorMsg.includes('authentication') || errorMsg.includes('forbidden')) {
-      return { type: 'auth' };
-    }
-
-    // Check for payload too large patterns
-    if (fullMsg.includes('413') || fullMsg.includes('payload too large') ||
-        fullMsg.includes('request entity too large') || fullMsg.includes('content too large') ||
-        this.isContextOverflowMessage(fullMsg)) {
-      return { type: 'payload_too_large' };
+    // No answer: Zotero reports a failed connection as status 0, and throws
+    // TimeoutException ("Request timed out") or BrowserOfflineException
+    const noConnectionPatterns = [
+      'status code 0', 'timed out', 'offline', 'network', 'timeout', 'econnrefused',
+      'enotfound', 'econnreset', 'etimedout', 'ehostunreach', 'enetunreach', 'socket',
+      'ns_error_net', 'connection refused', 'dns', 'getaddrinfo',
+      'unable to connect', 'fetch failed', 'aborted'
+    ];
+    if (error.status === 0 || noConnectionPatterns.some(pattern => errorMsg.includes(pattern))) {
+      return { type: 'network' };
     }
 
     return { type: 'unknown' };
+  }
+
+  /** How long the server asks to wait: seconds or a date, 60 s if it does not say. */
+  private getRetryAfterMs(error: any): number {
+    const DEFAULT_MS = 60000;
+    let value: string | null | undefined = error.headers?.['retry-after'];
+    try {
+      value = value ?? error.xmlhttp?.getResponseHeader?.('Retry-After');
+    } catch {
+      // Header not available
+    }
+    if (!value) return DEFAULT_MS;
+    const ms = /^\d+$/.test(value.trim()) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+    return Number.isFinite(ms) ? Math.max(ms, 1000) : DEFAULT_MS;
   }
 
   /**
@@ -1278,6 +1291,14 @@ export class EmbeddingService {
           embeddings = sortedData.map((item: any) => item.embedding);
         }
 
+        if (embeddings.length !== texts.length || !embeddings.every(e => Array.isArray(e) && e.length > 0)) {
+          throw new EmbeddingAPIError(
+            `Invalid API response: expected ${texts.length} embeddings, got ${embeddings.length}`,
+            'invalid_request',
+            { retryable: false }
+          );
+        }
+
         // Record the request in usage stats
         this.recordRequest(tokensUsed, texts.length);
 
@@ -1291,12 +1312,6 @@ export class EmbeddingService {
             this.saveDetectedDimensions(actualDims);
             ztoolkit.log(`[EmbeddingService] Auto-detected dimensions: ${actualDims}, provider: ${provider}`);
           }
-        }
-
-        // Store detected provider for future requests
-        if (!this.detectedProvider) {
-          this.detectedProvider = provider;
-          ztoolkit.log(`[EmbeddingService] Auto-detected provider: ${provider}`);
         }
 
         return embeddings;
@@ -1326,7 +1341,7 @@ export class EmbeddingService {
           }
         }
 
-        const statusCode = error.status || error.statusCode || error.xmlhttp?.status;
+        const statusCode = error.status || error.statusCode || error.xmlhttp?.status || undefined;
 
         ztoolkit.log(`[EmbeddingService] Raw error details:`, 'error');
         ztoolkit.log(`[EmbeddingService]   - message: ${error.message}`, 'error');
@@ -1350,28 +1365,27 @@ export class EmbeddingService {
           if (responseBody) {
             try {
               const parsed = JSON.parse(responseBody);
-              if (parsed.error?.message) {
-                errorDetails = ` (${parsed.error.message})`;
-              } else if (parsed.message) {
-                errorDetails = ` (${parsed.message})`;
-              } else if (parsed.detail) {
-                errorDetails = ` (${parsed.detail})`;
+              const detail = parsed.error?.message ?? parsed.error ?? parsed.message ?? parsed.detail;
+              if (detail) {
+                errorDetails = typeof detail === 'string' ? detail : JSON.stringify(detail);
               }
             } catch {
-              // Not JSON, use first 100 chars of response
-              if (responseBody.length > 0 && responseBody.length < 200) {
-                errorDetails = ` (${responseBody})`;
+              // Not JSON; a long body is usually an HTML error page
+              if (responseBody.length < 200) {
+                errorDetails = responseBody;
               }
             }
+            errorDetails = errorDetails.substring(0, 300);
           }
 
           lastError = new EmbeddingAPIError(
-            (error.message || String(error)) + errorDetails,
+            (error.message || String(error)) + (errorDetails ? ` (${errorDetails})` : ''),
             type,
             {
               statusCode,
               retryAfterMs,
-              originalError: error
+              originalError: error,
+              detail: errorDetails || undefined
             }
           );
         }
@@ -1386,8 +1400,9 @@ export class EmbeddingService {
 
         // Handle rate limit - wait the specified time
         if (lastError.type === 'rate_limit') {
-          this.usageStats.rateLimitHits++;
           const waitMs = lastError.retryAfterMs || 60000;
+          // The build pauses on this error and shows how long to wait
+          if (attempt === this.config.maxRetries - 1 || waitMs > MAX_RATE_LIMIT_WAIT_MS) break;
           await this.waitForRateLimit(waitMs, 'API returned 429 rate limit');
           continue; // retry immediately after waiting
         }
@@ -1458,9 +1473,6 @@ export class EmbeddingService {
       return { success: false, message: 'API base or model not configured' };
     }
 
-    // Clear detected provider to force re-detection
-    this.detectedProvider = null;
-
     try {
       const result = await this.embed('test', 'en', true);
       const provider = this.getEffectiveProvider();
@@ -1491,13 +1503,6 @@ export class EmbeddingService {
       case 'openai': return 'OpenAI Compatible';
       default: return provider;
     }
-  }
-
-  /**
-   * Get detected provider (null if not yet detected)
-   */
-  getDetectedProvider(): ApiProviderType | null {
-    return this.detectedProvider;
   }
 
   /**

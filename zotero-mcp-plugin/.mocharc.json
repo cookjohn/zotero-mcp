@@ -10,7 +10,8 @@
     "test/writeValidation.test.ts",
     "test/searchLibrary.test.ts",
     "test/annotations.test.ts",
-    "test/itemDetails.test.ts"
+    "test/itemDetails.test.ts",
+    "test/semanticIndex.test.ts"
   ],
   "node-option": [
     "experimental-strip-types",
