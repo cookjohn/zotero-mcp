@@ -45,6 +45,7 @@ interface DocumentStructure {
   keywordsEnd?: number;
   sections: Array<{ level: number; title: string; position: number }>;
   referencesStart: number | null;
+  referencesEnd?: number;
 }
 
 interface QualityResult {
@@ -416,9 +417,49 @@ export class TextChunker {
         if (match[0].length === 0) pattern.lastIndex++;
       }
     }
-    structure.referencesStart = referencesStart;
+    if (referencesStart !== null) {
+      const referencesEnd = this.findReferencesEnd(text, referencesStart);
+      // A heading that no bibliography follows is not a references section.
+      if (referencesEnd !== null) {
+        structure.referencesStart = referencesStart;
+        structure.referencesEnd = referencesEnd;
+      }
+    }
 
     return structure;
+  }
+
+  /**
+   * Find where the bibliography after `start` ends. Appendices, translated
+   * abstracts and the next article of a scanned issue can follow it and must
+   * stay searchable. Returns null when no bibliography follows at all.
+   */
+  private findReferencesEnd(text: string, start: number): number | null {
+    const WINDOW = 600;
+    const looksBibliographic = (part: string) =>
+      /(?:1[89]|20)\d{2}|\bdoi\b|et al|\[[JMDCNPR](?:\/OL)?\]|［[JMDCNPR]］|出版社|学报/i.test(part);
+
+    const bodyStart = text.indexOf('\n', start);
+    if (bodyStart < 0) return text.length;
+    let end: number | null = null;
+    let misses = 0;
+    for (let pos = bodyStart; pos < text.length; pos += WINDOW) {
+      if (looksBibliographic(text.slice(pos, pos + WINDOW))) {
+        end = Math.min(pos + WINDOW, text.length);
+        misses = 0;
+      } else if (++misses === 2) {
+        break;
+      }
+    }
+    // Too little text to tell the two apart: trust the heading.
+    if (misses < 2) return text.length;
+    if (end === null) return null;
+    // Cut at a line break: finish the current entry, unless that line runs on
+    // into the following content.
+    const lineEnd = text.indexOf('\n', end);
+    return lineEnd >= 0 && lineEnd - end <= WINDOW
+      ? lineEnd
+      : text.lastIndexOf('\n', end);
   }
 
   /**
@@ -468,21 +509,30 @@ export class TextChunker {
     const unitsBeforeBody = units.length;
 
     if (bodySections.length > 0) {
-      // Has section structure
+      // Has section structure. Short pieces (a heading directly followed by a
+      // subheading, numbered list entries) are carried into the next section
+      // instead of being dropped.
+      let start = bodySections[0].position;
+      let title = bodySections[0].title;
       for (let i = 0; i < bodySections.length; i++) {
-        const section = bodySections[i];
         const nextPos = bodySections[i + 1]?.position || bodyEnd;
-        const sectionText = text.substring(section.position, nextPos).trim();
+        const sectionText = text.substring(start, nextPos).trim();
 
         if (sectionText.length >= this.options.minChunkSize) {
           units.push({
             text: sectionText,
             type: 'section',
-            title: section.title,
+            title,
             importance: 'normal',
             quality: 90
           });
+        } else if (i < bodySections.length - 1) {
+          continue;
+        } else if (units.length > unitsBeforeBody && sectionText) {
+          units[units.length - 1].text += '\n' + sectionText;
         }
+        start = nextPos;
+        title = bodySections[i + 1]?.title ?? title;
       }
 
       // Content before first section
@@ -521,14 +571,28 @@ export class TextChunker {
     }
 
     // 4. References (low importance, optionally skip)
+    const referencesEnd = structure.referencesEnd ?? text.length;
     if (structure.referencesStart && !this.options.skipReferences) {
-      const refText = text.substring(structure.referencesStart).trim();
+      const refText = text.substring(structure.referencesStart, referencesEnd).trim();
       if (refText.length >= this.options.minChunkSize) {
         units.push({
           text: refText,
           type: 'references',
           importance: 'low',
           quality: 60
+        });
+      }
+    }
+
+    // 5. Whatever follows the bibliography
+    if (structure.referencesStart) {
+      const trailing = text.substring(referencesEnd).trim();
+      if (trailing.length >= this.options.minChunkSize) {
+        units.push({
+          text: trailing,
+          type: 'paragraph',
+          importance: 'normal',
+          quality: 80
         });
       }
     }

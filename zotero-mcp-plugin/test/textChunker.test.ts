@@ -163,4 +163,40 @@ describe("TextChunker document structure detection", function () {
 
     expect(metadata.some((c) => c.type === "abstract")).to.equal(true);
   });
+
+  it("keeps short numbered sections instead of dropping them", function () {
+    const body = "This paragraph describes the measured outcome in enough detail to be kept. ".repeat(4);
+    const text = [
+      "Opening paragraph with some context for the reader of this document.",
+      "1. Methods",
+      "1.1 Setup",
+      body,
+      "2. Limits",
+      "Small sample.",
+    ].join("\n");
+    const joined = new TextChunker().chunk(text).join("\n");
+    for (const part of ["1. Methods", "1.1 Setup", "2. Limits", "Small sample."]) {
+      expect(joined).to.contain(part);
+    }
+  });
+
+  it("skips the bibliography but keeps content that follows it", function () {
+    const sentence = "The body explains the experiment and why the result matters to readers. ";
+    const body = sentence.repeat(110);
+    const refs = Array.from(
+      { length: 20 },
+      (_, i) => `[${i + 1}] Author ${i}. Cited work number ${i}. Journal, 20${10 + i}.`,
+    ).join("\n");
+    const appendix = "The appendix describes the questionnaire in plain words. ".repeat(40);
+    const text = `${body}\nReferences\n${refs}\n${appendix}`;
+    const joined = new TextChunker().chunk(text).join("\n");
+    expect(joined).to.not.contain("Cited work number 5.");
+    expect(joined).to.contain("questionnaire");
+  });
+
+  it("ignores a references heading that no bibliography follows", function () {
+    const sentence = "The body explains the experiment and why the result matters to readers. ";
+    const text = `${sentence.repeat(60)}\n参考文献\n${"Closing remarks without any citation at all. ".repeat(40)}`;
+    expect(new TextChunker().chunk(text).join("\n")).to.contain("Closing remarks");
+  });
 });
