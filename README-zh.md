@@ -340,16 +340,19 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | `limit` / `offset` | number | 分页控制 |
 
 #### `search_annotations`
-按关键词、颜色或标签搜索批注，支持智能排序和相关性过滤。
+按关键词、颜色或标签搜索笔记，以及 PDF、EPUB 和网页快照中的批注。会搜索高亮原文、评论、笔记和标签；包含完整短语的排在最前，其次是包含更多词语的结果。不传 `q` 时按修改时间从新到旧排列。
 
 | 参数 | 类型 | 描述 |
 |---|---|---|
-| `q` | string | 搜索关键词（与 colors/tags 至少提供一个） |
+| `q` | string | 搜索的词语或短语，可省略 |
 | `itemKeys` | string[] | 限定搜索范围到指定条目 |
-| `types` | string[] | 批注类型：note/highlight/annotation/ink/text/image |
+| `types` | string[] | 批注类型：note（笔记）/highlight（高亮）/text（页面便签）/image（框选区域）/ink（手绘）/annotation（下划线、文本框） |
 | `colors` | string[] | 按颜色过滤（支持色名或 hex：yellow/red/green/blue/purple/orange） |
 | `tags` | string[] | 按标签过滤 |
-| `mode` | string | 内容处理模式 |
+| `minRelevance` | number | 相关性下限：1 表示包含完整短语，0.7 以下按命中的词语比例计算 |
+| `mode` | string | 每条批注返回的字符数：minimal(500)/preview(1500)/standard(3000)/complete(全部) |
+| `maxTokens` | number | 返回内容的 token 上限，放不下的批注留到下一页 |
+| `limit` / `offset` | number | 分页控制；`metadata.pagination` 带有 `nextOffset` 时，将其作为 `offset` 继续 |
 
 #### `search_fulltext`
 在附件、笔记和摘要的正文中查找短语，返回匹配处的上下文。

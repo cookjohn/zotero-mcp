@@ -214,8 +214,11 @@ Advanced library search with multi-dimensional filtering, boolean operators, rel
 - `q`, `title`, `titleOperator`, `yearRange`, `fulltext`, `fulltextMode`, `itemType`, `includeAttachments`, `mode` (minimal/preview/standard/complete), `relevanceScoring`, `sort`, `limit`, `offset`
 
 #### `search_annotations`
-Search annotations by query, colors, or tags with intelligent ranking.
-- `q`, `itemKeys`, `types` (note/highlight/annotation/ink/text/image), `colors`, `tags`, `mode`, `limit`, `offset`
+Search notes and the annotations in PDFs, EPUBs and snapshots by words, colors or tags.
+- `q`: the whole phrase ranks first, then entries with more of its words. Highlighted text, comments, notes and tags are searched. Without `q` the newest entries come first.
+- `itemKeys`, `types` (note/highlight/annotation/ink/text/image), `colors`, `tags`, `minRelevance`, `mode`, `maxTokens`, `limit`, `offset`
+
+`text` is a sticky note on a page and `annotation` an underline or text box. When `metadata.pagination` has a `nextOffset`, pass it as `offset` to continue.
 
 #### `search_fulltext`
 Find a phrase in the text of attachments, notes and abstracts, with the surrounding context.

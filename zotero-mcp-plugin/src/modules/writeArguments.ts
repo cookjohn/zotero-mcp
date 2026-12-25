@@ -1,5 +1,5 @@
 /**
- * Normalises the arguments of the write tools.
+ * Normalises tool arguments, mainly those of the write tools.
  *
  * Some MCP clients send arrays and objects as strings (#71). Iterating such a
  * string adds one tag per character, and ignoring it reports a success for
@@ -14,8 +14,15 @@ function parseJson(text: string): unknown {
   }
 }
 
-/** Tags as strings: an array, a JSON array, or comma-separated text. */
 export function normalizeTags(value: unknown): string[] | undefined {
+  return normalizeStringList(value, "tags");
+}
+
+/** Strings from an array, a JSON array, or comma-separated text. */
+export function normalizeStringList(
+  value: unknown,
+  name: string,
+): string[] | undefined {
   if (value === undefined || value === null) return undefined;
   let list: unknown = value;
   if (typeof value === "string") {
@@ -24,7 +31,7 @@ export function normalizeTags(value: unknown): string[] | undefined {
   }
   if (!Array.isArray(list)) {
     throw new Error(
-      `tags must be an array of strings, e.g. ["methods", "review"]. Received: ${JSON.stringify(value)}`,
+      `${name} must be an array of strings, e.g. ["first", "second"]. Received: ${JSON.stringify(value)}`,
     );
   }
   const tags = list.map((entry) => {
@@ -33,7 +40,7 @@ export function normalizeTags(value: unknown): string[] | undefined {
         ? (entry as { tag?: unknown }).tag
         : entry;
     if (typeof tag !== "string" && typeof tag !== "number") {
-      throw new Error(`Not a tag: ${JSON.stringify(entry)}`);
+      throw new Error(`Not a valid entry of ${name}: ${JSON.stringify(entry)}`);
     }
     return String(tag).trim();
   });
