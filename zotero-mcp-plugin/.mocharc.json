@@ -12,7 +12,8 @@
     "test/annotations.test.ts",
     "test/itemDetails.test.ts",
     "test/semanticIndex.test.ts",
-    "test/settingsPane.test.ts"
+    "test/settingsPane.test.ts",
+    "test/mcpServer.test.ts"
   ],
   "node-option": [
     "experimental-strip-types",

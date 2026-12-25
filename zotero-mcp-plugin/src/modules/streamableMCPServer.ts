@@ -22,6 +22,7 @@ import { isFailedResult, serializeToolResult } from './toolResult';
 import { AnnotationService } from './annotationService';
 import { isLibraryUnspecified, openLibrary, resolveLibraryID } from './libraryId';
 import { MCPSettingsService } from './mcpSettingsService';
+import { negotiateProtocolVersion, PROTOCOL_VERSIONS, unsupportedProtocolVersion } from './mcpProtocol';
 import { getSemanticSearchService, SemanticSearchService } from './semantic';
 import { parseSemanticSearchArguments } from './semantic/searchArguments';
 import { parseCount } from './searchQuery';
@@ -97,7 +98,7 @@ export class StreamableMCPServer {
   /**
    * Handle incoming MCP requests and return HTTP response
    */
-  async handleMCPRequest(requestBody: string): Promise<{ status: number; statusText: string; headers: any; body: string }> {
+  async handleMCPRequest(requestBody: string, headers = ""): Promise<{ status: number; statusText: string; headers: any; body: string }> {
     let parsedRequest: unknown;
 
     try {
@@ -151,6 +152,22 @@ export class StreamableMCPServer {
           statusText: "Bad Request",
           headers: { "Content-Type": "application/json; charset=utf-8" },
           body: JSON.stringify(invalidRequest)
+        };
+      }
+
+      const unsupported = unsupportedProtocolVersion(headers);
+      if (unsupported && request.method !== 'initialize') {
+        const versionError = this.createError(
+          request.id ?? null,
+          -32600,
+          `Unsupported MCP-Protocol-Version: ${unsupported}. Send initialize to agree on a version.`,
+          { supported: PROTOCOL_VERSIONS, requested: unsupported },
+        );
+        return {
+          status: 400,
+          statusText: "Bad Request",
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+          body: JSON.stringify(versionError)
         };
       }
 
@@ -269,15 +286,9 @@ export class StreamableMCPServer {
     
     // Create standard MCP initialize response (no custom fields)
     return this.createResponse(request.id ?? null, {
-      protocolVersion: '2024-11-05',
-      capabilities: {
-        tools: {
-          listChanged: true,
-        },
-        logging: {},
-        prompts: {},
-        resources: {},
-      },
+      protocolVersion: negotiateProtocolVersion(request.params?.protocolVersion),
+      // Only what the server does: it has no way to announce a changed list
+      capabilities: { tools: {} },
       serverInfo: this.serverInfo,
     });
   }
@@ -3302,13 +3313,30 @@ export class StreamableMCPServer {
   }
 
   /**
+   * The tools a client gets from tools/list, for the documentation endpoint
+   */
+  describeTools(): { name: string; description: string; parameters: Record<string, any> }[] {
+    return this.getRuntimeTools().map(({ name, description, inputSchema }: any) => ({
+      name,
+      description,
+      parameters: Object.fromEntries(
+        Object.entries<any>(inputSchema?.properties ?? {}).map(([key, schema]) => [
+          key,
+          { ...schema, required: inputSchema.required?.includes(key) ?? false },
+        ]),
+      ),
+    }));
+  }
+
+  /**
    * Get server status and capabilities
    */
   getStatus() {
     return {
       isInitialized: this.isInitialized,
       serverInfo: this.serverInfo,
-      protocolVersion: '2024-11-05',
+      protocolVersion: PROTOCOL_VERSIONS[0],
+      supportedProtocolVersions: PROTOCOL_VERSIONS,
       supportedMethods: [
         'initialize',
         'initialized', 
