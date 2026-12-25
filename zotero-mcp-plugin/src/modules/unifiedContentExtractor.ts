@@ -7,6 +7,7 @@ import {
   AttachmentTextError,
   extractAttachmentText,
   getAttachmentKind,
+  loadItems,
   type AttachmentTextFailure,
 } from "./attachmentText";
 import { MCPSettingsService } from "./mcpSettingsService";
@@ -179,7 +180,7 @@ export class UnifiedContentExtractor {
     }
 
     if (isPositioned(request)) {
-      const attachment = this.onlyReadableAttachment(item);
+      const attachment = await this.onlyReadableAttachment(item);
       const attachments = await this.readAttachments(
         [attachment],
         window,
@@ -213,7 +214,8 @@ export class UnifiedContentExtractor {
     }
 
     if (include.pdf || include.attachments) {
-      const wanted = this.childAttachments(item).filter((attachment) =>
+      const children = await loadItems(item.getAttachments());
+      const wanted = children.filter((attachment) =>
         getAttachmentKind(attachment) === "pdf"
           ? include.pdf
           : include.attachments,
@@ -237,7 +239,7 @@ export class UnifiedContentExtractor {
     }
 
     if (include.notes) {
-      const notes = this.readNotes(item, window, limits);
+      const notes = await this.readNotes(item, window, limits);
       if (notes.length > 0) result.content.notes = notes;
       add("notes", notes);
     }
@@ -281,16 +283,10 @@ export class UnifiedContentExtractor {
     return { ...details, content: "", length: 0, error: message };
   }
 
-  private childAttachments(item: any): any[] {
-    return item
-      .getAttachments()
-      .map((id: number) => Zotero.Items.get(id))
-      .filter(Boolean);
-  }
-
   /** offset and pages address one text, so the attachment must be unambiguous. */
-  private onlyReadableAttachment(item: any): any {
-    const readable = this.childAttachments(item).filter(getAttachmentKind);
+  private async onlyReadableAttachment(item: any): Promise<any> {
+    const attachments = await loadItems(item.getAttachments());
+    const readable = attachments.filter(getAttachmentKind);
     if (readable.length === 1) return readable[0];
     if (readable.length === 0) {
       throw new TextWindowError(
@@ -362,21 +358,21 @@ export class UnifiedContentExtractor {
     return results;
   }
 
-  private readNotes(
+  private async readNotes(
     item: any,
     window: TextWindowRequest,
     limits: Limits,
-  ): any[] {
+  ): Promise<any[]> {
     const ids: number[] = item.getNotes();
     const count = limits.maxNotes > 0 ? limits.maxNotes : ids.length;
     const notes: any[] = [];
-    for (const id of ids.slice(0, count)) {
+    for (const child of await loadItems(ids.slice(0, count))) {
       try {
-        const note = this.readNote(Zotero.Items.get(id), window, limits);
+        const note = this.readNote(child, window, limits);
         if (note) notes.push(note);
       } catch (error) {
         ztoolkit.log(
-          `[UnifiedContentExtractor] Error extracting note ${id}: ${error}`,
+          `[UnifiedContentExtractor] Error extracting note ${child.key}: ${error}`,
           "warn",
         );
       }
@@ -422,7 +418,8 @@ export class UnifiedContentExtractor {
       // Field is not valid for this item type
     }
     if (!url) return null;
-    const snapshots = this.childAttachments(item).filter(
+    const attachments = await loadItems(item.getAttachments());
+    const snapshots = attachments.filter(
       (attachment) => getAttachmentKind(attachment) === "html",
     );
     for (const snapshot of snapshots) {

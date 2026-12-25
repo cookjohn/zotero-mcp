@@ -12,6 +12,7 @@ describe("UnifiedContentExtractor", function () {
   let saved: Array<PropertyDescriptor | undefined> = [];
   let files: Record<string, string>;
   let items: Record<number, any>;
+  let loaded: Set<number>;
   let prefs: Record<string, unknown>;
   let extractor: UnifiedContentExtractor;
 
@@ -76,6 +77,7 @@ describe("UnifiedContentExtractor", function () {
     saved = STUBBED.map((name) => Object.getOwnPropertyDescriptor(globalThis, name));
     files = {};
     items = {};
+    loaded = new Set();
     prefs = {};
     clearAttachmentTextCache();
     globals.ztoolkit = { log: () => undefined, getGlobal: () => globals.Zotero };
@@ -90,7 +92,14 @@ describe("UnifiedContentExtractor", function () {
       Items: {
         getByLibraryAndKeyAsync: async (_lib: number, key: string) =>
           Object.values(items).find((item) => item.key === key) ?? false,
-        get: (id: number) => items[id],
+        getAsync: async (ids: number[]) => {
+          ids.forEach((id) => loaded.add(id));
+          return ids.map((id) => items[id]);
+        },
+        get: (id: number) => {
+          if (!loaded.has(id)) throw new Error(`Item ${id} not yet loaded`);
+          return items[id];
+        },
         loadDataTypes: async () => undefined,
       },
       File: { getContentsAsync: async (path: string) => files[path] },

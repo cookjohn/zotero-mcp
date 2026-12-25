@@ -17,6 +17,19 @@ declare const Zotero: any;
 declare const IOUtils: any;
 declare const ztoolkit: ZToolkit;
 
+/**
+ * Get child items by ID. Zotero loads a library's items when the library is
+ * first opened, and Zotero.Items.get() throws for items not loaded by then.
+ */
+export async function loadItems(ids: number[]): Promise<any[]> {
+  if (ids.length === 0) return [];
+  // getAsync() returns the items that were already loaded first; keep our order
+  await Zotero.Items.getAsync(ids);
+  const items = ids.map((id) => Zotero.Items.get(id)).filter(Boolean);
+  await Zotero.Items.loadDataTypes(items);
+  return items;
+}
+
 export type AttachmentKind = "pdf" | "epub" | "html" | "text";
 
 export type AttachmentTextFailure =
