@@ -8,12 +8,14 @@ declare let ztoolkit: ZToolkit;
 export function formatItemBrief(item: Zotero.Item): Record<string, any> {
   return {
     key: item.key,
+    itemType: item.itemType,
     title: item.getField("title") || "No Title",
     creators: item
       .getCreators()
       .map((c) => `${c.firstName || ""} ${c.lastName || ""}`.trim())
       .join(", "),
-    date: item.getField("date")?.match(/\d{4}/)?.[0] || "", // Extract year
+    // "date" keeps its name but holds the year, also for patents and cases
+    date: String(item.getField("year" as any) || "").replace("0000", ""),
   };
 }
 

@@ -52,6 +52,12 @@ function resolveLibraryID(query: URLSearchParams): number {
     return Zotero.Libraries.userLibraryID;
   }
 
+  if (!Zotero.Libraries.exists(libraryID)) {
+    throw new MCPError(
+      400,
+      `Library ${libraryID} does not exist. Use get_libraries to list the available libraries.`,
+    );
+  }
   return libraryID;
 }
 

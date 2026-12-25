@@ -39,12 +39,21 @@ export interface FulltextSearchOptions {
   start?: number;
 }
 
-interface SearchMatch extends TextMatch {
+export interface SearchMatch extends TextMatch {
   type: "abstract" | "attachment" | "note";
   filename: string | null;
   attachmentKey?: string;
   noteKey?: string;
   page?: number;
+}
+
+type SearchSource = SearchMatch["type"];
+
+const ALL_SOURCES: SearchSource[] = ["abstract", "attachment", "note"];
+
+export interface ItemMatches {
+  count: number;
+  matches: SearchMatch[];
 }
 
 interface IncompleteAttachment {
@@ -86,15 +95,73 @@ export class FulltextService {
         ).filter(Boolean)
       : await Zotero.Items.getAll(libraryID, true);
 
-    const results: any[] = [];
-    const incomplete: IncompleteAttachment[] = [];
-    const failedItems: string[] = [];
     // Extracting a PDF takes seconds, so a library-wide search only reads text
     // that Zotero already has.
-    const indexedTextOnly = !itemKeys;
+    const { hits, titles, coverage } = await this.scan(items, pattern, {
+      contextLength,
+      indexedTextOnly: !itemKeys,
+      sources: ALL_SOURCES,
+      start,
+      now,
+    });
+    const results = [...hits].map(([item, found]) => ({
+      itemKey: item.key,
+      title: titles.get(item),
+      itemType: item.itemType,
+      totalMatches: found.count,
+      matches: found.matches,
+      relevanceScore: found.count,
+    }));
+
+    results.sort((a, b) => b.relevanceScore - a.relevanceScore);
+    return {
+      query,
+      totalResults: results.length,
+      results: results.slice(0, maxResults),
+      coverage,
+      searchOptions: options,
+      searchedAt: new Date().toISOString(),
+    };
+  }
+
+  /** Search the text Zotero already has of the given items. */
+  async searchItems(
+    items: any[],
+    pattern: RegExp,
+    options: { sources: SearchSource[]; contextLength: number },
+  ): Promise<{ hits: Map<any, ItemMatches>; coverage: any }> {
+    return this.scan(items, pattern, {
+      ...options,
+      indexedTextOnly: true,
+      start: 0,
+      now: Date.now,
+    });
+  }
+
+  private async scan(
+    items: any[],
+    pattern: RegExp,
+    options: {
+      contextLength: number;
+      indexedTextOnly: boolean;
+      sources: SearchSource[];
+      start: number;
+      now: () => number;
+    },
+  ): Promise<{
+    hits: Map<any, ItemMatches>;
+    titles: Map<any, string>;
+    coverage: any;
+  }> {
+    const { contextLength, indexedTextOnly, sources, start, now } = options;
+    const hits = new Map<any, ItemMatches>();
+    const titles = new Map<any, string>();
+    const incomplete: IncompleteAttachment[] = [];
+    const failedItems: string[] = [];
     const context = {
       contextLength,
       indexedTextOnly,
+      sources,
       fullyIndexed: indexedTextOnly ? await loadFullyIndexedIDs() : null,
     };
     // Each extraction starts its own PDF worker; run those one at a time.
@@ -126,44 +193,31 @@ export class FulltextService {
           );
           return;
         }
-        const found = outcome.value;
-        incomplete.push(...found.incomplete);
-        if (found.count === 0) return;
-        results.push({
-          itemKey: item.key,
-          title: found.title,
-          itemType: item.itemType,
-          totalMatches: found.count,
-          matches: found.matches,
-          relevanceScore: found.count,
-        });
+        const { count, matches, title } = outcome.value;
+        incomplete.push(...outcome.value.incomplete);
+        if (count === 0) return;
+        hits.set(item, { count, matches });
+        titles.set(item, title);
       });
     }
 
-    results.sort((a, b) => b.relevanceScore - a.relevanceScore);
     const complete = index >= items.length;
-    return {
-      query,
-      totalResults: results.length,
-      results: results.slice(0, maxResults),
-      coverage: {
-        totalItems: items.length,
-        searchedFrom: Math.min(start, items.length),
-        searchedTo: index,
-        complete,
-        ...(!complete && {
-          nextStart: index,
-          message: `Time limit reached after ${index} of ${items.length} items. Repeat the search with start=${index} for the rest.`,
-        }),
-        ...(incomplete.length > 0 && {
-          incompleteAttachments: incomplete.length,
-          incompleteExamples: incomplete.slice(0, 10),
-        }),
-        ...(failedItems.length > 0 && { failedItems }),
-      },
-      searchOptions: options,
-      searchedAt: new Date().toISOString(),
+    const coverage = {
+      totalItems: items.length,
+      searchedFrom: Math.min(start, items.length),
+      searchedTo: index,
+      complete,
+      ...(!complete && {
+        nextStart: index,
+        message: `Time limit reached after ${index} of ${items.length} items. Repeat the search with start=${index} for the rest.`,
+      }),
+      ...(incomplete.length > 0 && {
+        incompleteAttachments: incomplete.length,
+        incompleteExamples: incomplete.slice(0, 10),
+      }),
+      ...(failedItems.length > 0 && { failedItems }),
     };
+    return { hits, titles, coverage };
   }
 
   private async searchItem(
@@ -172,6 +226,7 @@ export class FulltextService {
     context: {
       contextLength: number;
       indexedTextOnly: boolean;
+      sources: SearchSource[];
       fullyIndexed: Set<number> | null;
     },
   ): Promise<{
@@ -205,18 +260,23 @@ export class FulltextService {
       }
     };
 
-    const attachments: any[] = item.isAttachment()
-      ? [item]
-      : item.isNote()
-        ? []
-        : await loadItems(item.getAttachments());
-    const notes: any[] = item.isNote()
-      ? [item]
+    const wants = (source: SearchSource) => context.sources.includes(source);
+    const attachments: any[] = !wants("attachment")
+      ? []
       : item.isAttachment()
-        ? []
-        : await loadItems(item.getNotes());
+        ? [item]
+        : item.isNote()
+          ? []
+          : await loadItems(item.getAttachments());
+    const notes: any[] = !wants("note")
+      ? []
+      : item.isNote()
+        ? [item]
+        : item.isAttachment()
+          ? []
+          : await loadItems(item.getNotes());
 
-    const abstract = this.getItemAbstract(item);
+    const abstract = wants("abstract") ? this.getItemAbstract(item) : null;
     if (abstract) search(abstract, { type: "abstract", filename: null });
 
     for (const attachment of attachments) {

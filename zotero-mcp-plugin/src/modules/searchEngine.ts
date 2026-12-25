@@ -1,4 +1,13 @@
+import { loadItems } from "./attachmentText";
+import { FulltextService, type ItemMatches } from "./fulltextService";
 import { formatItem, formatItemBrief } from "./itemFormatter";
+import {
+  buildFieldMatcher,
+  buildFulltextPattern,
+  isYearInRange,
+  matchQuality,
+  parseYearRange,
+} from "./searchQuery";
 
 declare let ztoolkit: ZToolkit;
 
@@ -101,6 +110,7 @@ interface ScoredItem {
 // 定义支持的排序字段
 const SUPPORTED_SORT_FIELDS = [
   "date",
+  "year",
   "title",
   "creator",
   "dateAdded",
@@ -109,39 +119,61 @@ const SUPPORTED_SORT_FIELDS = [
 ];
 
 /**
- * 使用预计算排序键排序 items（Schwartzian transform），每 200 条让出主线程
+ * 使用预计算排序键排序 items（Schwartzian transform），每 200 条让出主线程。
+ * 没有值的条目始终排在最后。
  */
 async function sortItemsWithYield(
   items: Zotero.Item[],
   sort: string,
   direction: string,
 ): Promise<Zotero.Item[]> {
-  // 预计算排序键
-  const sortKeyMap = new Map<number, string>();
+  const entries: Array<{ item: Zotero.Item; key: string }> = [];
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     let key: string;
     if (sort === "creator") {
-      key = item.getCreators().map((c) => c.lastName).join(", ").toLowerCase();
+      key = item.getCreators().map((c) => c.lastName).join(", ");
+    } else if (sort === "date" || sort === "year") {
+      // "2019-05-00 May 2019": sortable, and also set for patents and cases
+      key = String(item.getField("date", true, true) || "");
+      if (key.startsWith("0000")) key = "";
     } else {
-      key = String(item.getField(sort as any) || "").toLowerCase();
+      key = String(item.getField(sort as any) || "");
     }
-    sortKeyMap.set(item.id, key);
+    entries.push({ item, key });
 
     if (i > 0 && i % 200 === 0) {
       await new Promise(resolve => setTimeout(resolve, 0));
     }
   }
 
-  items.sort((a, b) => {
-    const valA = sortKeyMap.get(a.id) || "";
-    const valB = sortKeyMap.get(b.id) || "";
-    if (valA < valB) return direction === "asc" ? -1 : 1;
-    if (valA > valB) return direction === "asc" ? 1 : -1;
-    return 0;
+  const collator = new Intl.Collator(Zotero.locale || undefined, { numeric: true });
+  const isDate = !["title", "creator"].includes(sort);
+  const sign = direction === "asc" ? 1 : -1;
+  entries.sort((a, b) => {
+    if (!a.key || !b.key) return Number(!a.key) - Number(!b.key);
+    const order = isDate
+      ? a.key < b.key ? -1 : a.key > b.key ? 1 : 0
+      : collator.compare(a.key, b.key);
+    return sign * order;
   });
+  return entries.map((entry) => entry.item);
+}
 
-  return items;
+/** Put IDs in the order in which the items were added or changed. */
+async function sortIDsByTimestamp(
+  ids: number[],
+  libraryID: number,
+  column: "dateAdded" | "dateModified",
+  direction: string,
+): Promise<number[]> {
+  const order = direction === "asc" ? "ASC" : "DESC";
+  const all = (await Zotero.DB.columnQueryAsync(
+    `SELECT itemID FROM items WHERE libraryID=? ORDER BY ${column} ${order}, itemID ${order}`,
+    [libraryID],
+  )) as number[];
+  const wanted = new Set(ids);
+  return all.filter((id) => wanted.has(id));
 }
 
 // 高级搜索辅助函数
@@ -207,45 +239,6 @@ function parseNumberRange(rangeStr: string): {
 }
 
 /**
- * 检查字段值是否匹配操作符和查询值
- * @param fieldValue 字段值
- * @param operator 操作符
- * @param queryValue 查询值
- * @returns 是否匹配
- */
-function matchesFieldQuery(
-  fieldValue: any,
-  operator: string,
-  queryValue: string,
-): boolean {
-  if (!fieldValue && !queryValue) return true;
-  if (!fieldValue || !queryValue) return false;
-
-  const fieldStr = String(fieldValue).toLowerCase();
-  const queryStr = queryValue.toLowerCase();
-
-  switch (operator) {
-    case "exact":
-      return fieldStr === queryStr;
-    case "contains":
-      return fieldStr.includes(queryStr);
-    case "startsWith":
-      return fieldStr.startsWith(queryStr);
-    case "endsWith":
-      return fieldStr.endsWith(queryStr);
-    case "regex":
-      try {
-        const regex = new RegExp(queryValue, "i");
-        return regex.test(fieldStr);
-      } catch {
-        return false;
-      }
-    default:
-      return fieldStr.includes(queryStr);
-  }
-}
-
-/**
  * 计算项目的相关性评分
  * @param item Zotero项目
  * @param params 搜索参数
@@ -278,7 +271,7 @@ function calculateRelevanceScore(
 
   // 检查各字段匹配情况
   if (params.q) {
-    const query = params.q.toLowerCase();
+    const query = params.q;
     Object.entries(fieldWeights).forEach(([field, weight]) => {
       let fieldValue: string = "";
 
@@ -300,8 +293,9 @@ function calculateRelevanceScore(
         }
       }
 
-      if (fieldValue.toLowerCase().includes(query)) {
-        score += weight;
+      const quality = matchQuality(fieldValue, query);
+      if (quality > 0) {
+        score += weight * quality;
         matchedFields.push(field);
       }
     });
@@ -330,165 +324,6 @@ function calculateRelevanceScore(
 }
 
 /**
- * 执行全文搜索
- * @param query 搜索词
- * @param libraryID 库ID
- * @param mode 搜索模式
- * @param operator 操作符
- * @returns 匹配的项目ID列表
- */
-async function performFulltextSearch(
-  query: string,
-  libraryID: number,
-  mode: "attachment" | "note" | "both" = "both",
-  operator: "contains" | "exact" | "regex" = "contains"
-): Promise<{ itemIDs: number[], matchDetails: Map<number, any> }> {
-  const matchDetails = new Map<number, any>();
-  const itemIDSet = new Set<number>();
-
-  try {
-    if (mode === "attachment" || mode === "both") {
-      // 使用Zotero.Search搜索附件全文
-      const attachmentSearch = new Zotero.Search();
-      (attachmentSearch as any).libraryID = libraryID;
-
-      // 搜索附件内容
-      const searchOperator = operator === "exact" ? "is" : "contains";
-      attachmentSearch.addCondition("fulltextContent", searchOperator, query);
-      attachmentSearch.addCondition("itemType", "is", "attachment");
-
-      const attachmentIDs = await attachmentSearch.search();
-
-      for (let i = 0; i < attachmentIDs.length; i++) {
-        const attachmentID = attachmentIDs[i];
-        const attachment = Zotero.Items.get(attachmentID);
-        if (attachment && attachment.isAttachment()) {
-          const parentItem = attachment.parentItem;
-          const targetID = parentItem ? parentItem.id : attachment.id;
-
-          if (parentItem) {
-            itemIDSet.add(parentItem.id);
-          } else {
-            itemIDSet.add(attachment.id);
-          }
-
-          // 记录匹配详情
-          if (!matchDetails.has(targetID)) {
-            matchDetails.set(targetID, {
-              attachments: [],
-              notes: [],
-              score: 0
-            });
-          }
-
-          const details = matchDetails.get(targetID);
-
-          // 尝试通过 SQL 直接提取 snippet，避免加载完整附件文本
-          let snippet = '';
-          try {
-            const sqlResult = await Zotero.DB.valueQueryAsync(
-              `SELECT substr(content, max(1, instr(lower(content), lower(?1)) - 50), 150) FROM fulltextContent WHERE itemID = ?2`,
-              [query, attachment.id]
-            );
-            if (sqlResult) {
-              snippet = '...' + sqlResult + '...';
-            }
-          } catch (_dbErr) {
-            // Fallback: 加载文本但限制前 50KB
-            try {
-              const content = await attachment.attachmentText || '';
-              if (content) {
-                const searchContent = content.length > 50000 ? content.substring(0, 50000) : content;
-                const queryPos = searchContent.toLowerCase().indexOf(query.toLowerCase());
-                if (queryPos >= 0) {
-                  const start = Math.max(0, queryPos - 50);
-                  const end = Math.min(searchContent.length, queryPos + query.length + 50);
-                  snippet = '...' + searchContent.substring(start, end) + '...';
-                }
-              }
-            } catch (_e) {
-              snippet = '';
-            }
-          }
-
-          details.attachments.push({
-            attachmentID: attachment.id,
-            filename: attachment.attachmentFilename || '',
-            snippet: snippet,
-            score: 1
-          });
-          details.score += 1;
-        }
-
-        // 每 10 个附件让出主线程
-        if (i > 0 && i % 10 === 0) {
-          await new Promise(resolve => setTimeout(resolve, 0));
-        }
-      }
-    }
-
-    if (mode === "note" || mode === "both") {
-      // 搜索笔记内容
-      const s = new Zotero.Search();
-      (s as any).libraryID = libraryID;
-      s.addCondition("itemType", "is", "note");
-
-      // 根据操作符设置搜索条件
-      const searchOperator = operator === "exact" ? "is" : "contains";
-      s.addCondition("note", searchOperator, query);
-
-      const noteIDs = await s.search();
-
-      for (const noteID of noteIDs) {
-        const note = Zotero.Items.get(noteID);
-        if (note && note.isNote()) {
-          const parentItem = note.parentItem;
-          if (parentItem) {
-            itemIDSet.add(parentItem.id);
-          }
-
-          const targetID = parentItem ? parentItem.id : note.id;
-          if (!matchDetails.has(targetID)) {
-            matchDetails.set(targetID, {
-              attachments: [],
-              notes: [],
-              score: 0
-            });
-          }
-          
-          const details = matchDetails.get(targetID);
-          const noteContent = note.getNote();
-          let snippet = '';
-          
-          // 提取匹配片段
-          if (noteContent) {
-            const cleanContent = noteContent.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
-            const queryPos = cleanContent.toLowerCase().indexOf(query.toLowerCase());
-            if (queryPos >= 0) {
-              const start = Math.max(0, queryPos - 50);
-              const end = Math.min(cleanContent.length, queryPos + query.length + 50);
-              snippet = '...' + cleanContent.substring(start, end) + '...';
-            }
-          }
-          
-          details.notes.push({
-            noteID: note.id,
-            snippet: snippet,
-            score: 1
-          });
-          details.score += 1;
-        }
-      }
-    }
-
-    return { itemIDs: Array.from(itemIDSet), matchDetails };
-  } catch (error) {
-    ztoolkit.log(`[SearchEngine] Fulltext search error: ${error}`, "error");
-    return { itemIDs: [], matchDetails };
-  }
-}
-
-/**
  * 应用高级过滤条件到项目列表
  * @param items 项目列表
  * @param params 搜索参数
@@ -498,19 +333,20 @@ function applyAdvancedFilters(
   items: Zotero.Item[],
   params: SearchParams,
 ): Zotero.Item[] {
+  const years = params.yearRange ? parseYearRange(params.yearRange) : null;
+  const matcher = (operator: string | undefined, value: string | undefined) =>
+    operator && value ? buildFieldMatcher(operator, value) : null;
+  const titleMatches = matcher(params.titleOperator, params.title);
+  const creatorMatches = matcher(params.creatorOperator, params.creator);
+  const abstractMatches = matcher(params.abstractOperator, params.abstractText);
+  const publicationMatches = matcher(
+    params.publicationTitleOperator,
+    params.publicationTitle,
+  );
+
   return items.filter((item) => {
-    // 日期范围过滤
-    if (params.yearRange) {
-      const { start, end } = parseDateRange(params.yearRange);
-      if (start || end) {
-        const itemDate = item.getField("date");
-        if (itemDate) {
-          const year = parseInt(itemDate.toString().substring(0, 4), 10);
-          if (start && year < start.getFullYear()) return false;
-          if (end && year > end.getFullYear()) return false;
-        }
-      }
-    }
+    // 年份过滤："year" 对专利、案例等也返回对应日期字段的年份
+    if (years && !isYearInRange(item.getField("year" as any), years)) return false;
 
     // 添加日期范围过滤
     if (params.dateAddedRange) {
@@ -543,50 +379,16 @@ function applyAdvancedFilters(
     }
 
     // 高级字段匹配
-    if (params.titleOperator && params.title) {
-      const title = item.getField("title") || "";
-      if (!matchesFieldQuery(title, params.titleOperator, params.title)) {
-        return false;
-      }
-    }
-
-    if (params.creatorOperator && params.creator) {
-      const creators = item
+    if (titleMatches && !titleMatches(item.getField("title"))) return false;
+    if (creatorMatches) {
+      // 逐个作者匹配，使 exact / startsWith 对每位作者都有意义
+      const names = item
         .getCreators()
-        .map((c) => `${c.firstName} ${c.lastName}`)
-        .join(" ");
-      if (
-        !matchesFieldQuery(creators, params.creatorOperator, params.creator)
-      ) {
-        return false;
-      }
+        .flatMap((c) => [`${c.firstName || ""} ${c.lastName || ""}`.trim(), c.lastName || ""]);
+      if (!names.some((name) => creatorMatches(name))) return false;
     }
-
-    if (params.abstractOperator && params.abstractText) {
-      const abstract = item.getField("abstractNote") || "";
-      if (
-        !matchesFieldQuery(
-          abstract,
-          params.abstractOperator,
-          params.abstractText,
-        )
-      ) {
-        return false;
-      }
-    }
-
-    if (params.publicationTitleOperator && params.publicationTitle) {
-      const pubTitle = item.getField("publicationTitle") || "";
-      if (
-        !matchesFieldQuery(
-          pubTitle,
-          params.publicationTitleOperator,
-          params.publicationTitle,
-        )
-      ) {
-        return false;
-      }
-    }
+    if (abstractMatches && !abstractMatches(item.getField("abstractNote"))) return false;
+    if (publicationMatches && !publicationMatches(item.getField("publicationTitle"))) return false;
 
     // 其他字段精确匹配
     const exactMatchFields = ["language", "rights", "url", "extra"];
@@ -621,7 +423,10 @@ export async function handleSearchRequest(
   const limit = Math.min(parseInt(params.limit || "100", 10), 500);
   const offset = parseInt(params.offset || "0", 10);
   const sort = params.sort || "dateAdded";
-  const direction = params.direction || "desc";
+  // 标题和作者默认按字母顺序，其余默认从新到旧
+  const direction = (
+    params.direction || (["title", "creator"].includes(sort) ? "asc" : "desc")
+  ).toLowerCase();
 
   if (!SUPPORTED_SORT_FIELDS.includes(sort)) {
     throw new MCPError(
@@ -629,7 +434,7 @@ export async function handleSearchRequest(
       `Unsupported sort field: ${sort}. Supported fields are: ${SUPPORTED_SORT_FIELDS.join(", ")}`,
     );
   }
-  if (!["asc", "desc"].includes(direction.toLowerCase())) {
+  if (!["asc", "desc"].includes(direction)) {
     throw new MCPError(
       400,
       `Unsupported sort direction: ${direction}. Use 'asc' or 'desc'.`,
@@ -650,88 +455,22 @@ export async function handleSearchRequest(
     };
   }
 
-  // --- 3. 处理全文搜索 (优先级高) ---
-  let fulltextItemIDs: number[] = [];
-  let fulltextMatchDetails = new Map<number, any>();
-
-  if (params.fulltext) {
-    const mode = params.fulltextMode || "both";
-    const operator = params.fulltextOperator || "contains";
-    const fulltextResult = await performFulltextSearch(params.fulltext, libraryID, mode, operator);
-    fulltextItemIDs = fulltextResult.itemIDs;
-    fulltextMatchDetails = fulltextResult.matchDetails;
-
-    if (fulltextItemIDs.length === 0) {
-      return {
-        query: params,
-        pagination: { limit, offset, total: 0, hasMore: false },
-        searchTime: `${Date.now() - startTime}ms`,
-        results: [],
-        searchFeatures: ["fulltext"]
-      };
-    }
+  // --- 3. 校验参数，避免无效参数被忽略后返回整个文库 ---
+  if (params.yearRange) parseYearRange(params.yearRange);
+  if (params.titleOperator && params.title) {
+    buildFieldMatcher(params.titleOperator, params.title);
   }
-
-  // --- 3.5. 独立附件特殊处理（Zotero.Search 不能可靠搜索 attachment 类型条目）---
-  if (params.itemType === "attachment") {
-    // 用干净的搜索对象找所有附件（包括子附件），再内存过滤出独立项
-    const attachSearch = new Zotero.Search();
-    (attachSearch as any).libraryID = libraryID;
-    attachSearch.addCondition("itemType", "is", "attachment");
-    const attachIDs = await attachSearch.search();
-    let standaloneItems = (await Zotero.Items.getAsync(attachIDs)).filter(
-      (item: Zotero.Item) => !item.parentItemID
-    );
-
-    // 如果还有 q 参数，对文件名/标题做简单过滤
-    if (params.q) {
-      const q = params.q.toLowerCase();
-      standaloneItems = standaloneItems.filter((item: Zotero.Item) => {
-        const title = (
-          (item.getField("title") as string) ||
-          item.attachmentFilename ||
-          ""
-        ).toLowerCase();
-        return title.includes(q);
-      });
-    }
-
-    const total = standaloneItems.length;
-    const paginated = standaloneItems.slice(offset, offset + limit);
-    const results = paginated.map((item: Zotero.Item) => {
-      const formatted = formatItemBrief(item);
-      formatted.attachments = [
-        {
-          key: item.key,
-          filename: item.attachmentFilename || "",
-          filePath: item.getFilePath() || "",
-          contentType: item.attachmentContentType || "",
-          linkMode: item.attachmentLinkMode,
-        },
-      ];
-      return formatted;
-    });
-
-    return {
-      query: params,
-      pagination: {
-        limit,
-        offset,
-        total,
-        hasMore: offset + paginated.length < total,
-      },
-      searchTime: `${Date.now() - startTime}ms`,
-      results,
-      searchFeatures: ["standalone_attachments"],
-    };
-  }
+  const fulltextPattern = params.fulltext?.trim()
+    ? buildFulltextPattern(params.fulltext, params.fulltextOperator || "contains")
+    : null;
+  const standaloneFilesOnly = params.itemType === "attachment";
 
   // --- 4. 构建 Zotero 搜索条件 (除标签外) ---
   const s = new Zotero.Search();
   (s as any).libraryID = libraryID;
 
   // 普通搜索条件
-  if (params.q) {
+  if (params.q && !standaloneFilesOnly) {
     s.addCondition("quicksearch-everything", "contains", params.q);
   }
 
@@ -751,6 +490,8 @@ export async function handleSearchRequest(
 
   for (const [paramKey, conditionKey] of Object.entries(fieldMappings)) {
     const value = params[paramKey as keyof SearchParams];
+    // 正则只能在内存中匹配；作为字面文本加入条件会找不到任何结果
+    if (paramKey === "title" && params.titleOperator === "regex") continue;
     if (value) {
       const operator = ["year", "itemType"].includes(paramKey)
         ? "is"
@@ -780,22 +521,18 @@ export async function handleSearchRequest(
   if (params.hasAttachment)
     s.addCondition("attachment", "is", params.hasAttachment);
   if (params.hasNote) s.addCondition("note", "is", params.hasNote);
-  if (params.includeAttachments !== "true")
-    s.addCondition("itemType", "isNot", "attachment");
-  if (params.includeNotes !== "true")
-    s.addCondition("itemType", "isNot", "note");
+  // 全文搜索也返回匹配的独立附件和独立笔记
+  const includeFiles =
+    params.includeAttachments === "true" || standaloneFilesOnly || !!fulltextPattern;
+  const includeNotes =
+    params.includeNotes === "true" || params.itemType === "note" || !!fulltextPattern;
+  if (!includeFiles) s.addCondition("itemType", "isNot", "attachment");
+  if (!includeNotes) s.addCondition("itemType", "isNot", "note");
+  s.addCondition("itemType", "isNot", "annotation");
 
   // --- 4. 执行初步搜索 ---
-  let initialItemIDs: number[];
-  
-  if (params.fulltext && fulltextItemIDs.length > 0) {
-    // 如果指定了全文搜索，使用全文搜索结果
-    initialItemIDs = fulltextItemIDs;
-  } else {
-    // 否则执行常规搜索
-    initialItemIDs = await s.search();
-  }
-  
+  const initialItemIDs: number[] = await s.search();
+
   if (initialItemIDs.length === 0) {
     return {
       query: params,
@@ -819,6 +556,8 @@ export async function handleSearchRequest(
     "publicationTitleOperator", "language", "rights", "url", "extra",
   ];
   const needsInMemoryFiltering =
+    includeFiles ||
+    includeNotes ||
     queryTags.length > 0 ||
     params.relevanceScoring === "true" ||
     sort === "relevance" ||
@@ -828,33 +567,55 @@ export async function handleSearchRequest(
     params.relevanceScoring === "true" || sort === "relevance";
   let scoredItems: ScoredItem[] = [];
   let items: Zotero.Item[];
+  let fulltextHits: Map<any, ItemMatches> | null = null;
+  let fulltextCoverage: any;
+
+  const scoreItem = (item: Zotero.Item): ScoredItem => {
+    const { score, matchedFields } = calculateRelevanceScore(item, params);
+    // 全文匹配次数越多分越高，但不超过一次标题匹配
+    const hits = fulltextHits?.get(item)?.count ?? 0;
+    if (hits > 0) matchedFields.push("fulltext");
+    return {
+      item,
+      relevanceScore: score + (hits > 0 ? Math.min(3, 1 + Math.log10(hits)) : 0),
+      matchedFields,
+    };
+  };
+
+  const sortsByTimestamp = sort === "dateAdded" || sort === "dateModified";
+  const orderedIDs = await sortIDsByTimestamp(
+    initialItemIDs,
+    libraryID,
+    sort === "dateModified" ? "dateModified" : "dateAdded",
+    sortsByTimestamp ? direction : "desc",
+  );
 
   if (!needsInMemoryFiltering) {
     // --- 快速路径：无需内存过滤，尽量在 ID 层面处理 ---
-    const canSortByID = sort === "dateAdded" || sort === "dateModified";
-
-    if (canSortByID) {
-      // dateAdded/dateModified 可利用 ID 的大致插入顺序
-      if (direction === "desc") {
-        initialItemIDs.reverse();
-      }
-      const paginatedIDs = initialItemIDs.slice(offset, offset + limit);
-      items = await Zotero.Items.getAsync(paginatedIDs);
-      await Zotero.Items.loadDataTypes(items);
+    // #105: 未在本会话中打开过的文库（feed/群组）需要显式加载条目数据，
+    // 否则 getField() 会抛 UnloadedDataException；loadItems 会处理
+    if (sortsByTimestamp) {
+      items = await loadItems(orderedIDs.slice(offset, offset + limit));
     } else {
-      // 其他排序字段需要加载 items，但限制上限
-      const cappedIDs = initialItemIDs.slice(0, Math.min(initialItemIDs.length, 2000));
-      items = await Zotero.Items.getAsync(cappedIDs);
-      // #105: 未在本会话中打开过的文库（feed/群组）需要显式加载条目数据，
-      // 否则 getField() 会抛 UnloadedDataException
-      await Zotero.Items.loadDataTypes(items);
-      // 使用预计算排序键（Schwartzian transform）
-      items = await sortItemsWithYield(items, sort, direction);
+      items = await sortItemsWithYield(await loadItems(orderedIDs), sort, direction);
     }
   } else {
     // --- 慢路径：需要内存过滤，加载全部 ---
-    items = await Zotero.Items.getAsync(initialItemIDs);
-    await Zotero.Items.loadDataTypes(items);
+    items = await loadItems(orderedIDs);
+
+    // 子附件和子笔记由父条目代表；itemType="note" 时列出全部笔记
+    if (includeFiles || includeNotes) {
+      items = items.filter(
+        (item) =>
+          !item.parentItemID || (params.itemType === "note" && item.isNote()),
+      );
+    }
+    if (standaloneFilesOnly && params.q) {
+      const matches = buildFieldMatcher("contains", params.q);
+      items = items.filter(
+        (item) => matches(item.getField("title")) || matches(item.attachmentFilename),
+      );
+    }
 
     // 标签过滤（改为 for 循环 + yield）
     if (queryTags.length > 0) {
@@ -920,14 +681,23 @@ export async function handleSearchRequest(
       items = applyAdvancedFilters(items, params);
     }
 
+    // 全文搜索放在其他条件之后，只读取仍然符合条件的条目
+    if (fulltextPattern) {
+      const mode = params.fulltextMode || "both";
+      const found = await new FulltextService().searchItems(items, fulltextPattern, {
+        sources: mode === "both" ? ["attachment", "note"] : [mode],
+        contextLength: 50,
+      });
+      fulltextHits = found.hits;
+      fulltextCoverage = found.coverage;
+      items = items.filter((item) => found.hits.has(item));
+    }
+
     // --- 6. 相关性评分和排序 ---
     if (useRelevanceScoring) {
       if (sort === "relevance") {
         // 按相关性排序：对全部评分后排序
-        scoredItems = items.map((item) => {
-          const { score, matchedFields } = calculateRelevanceScore(item, params);
-          return { item, relevanceScore: score, matchedFields };
-        });
+        scoredItems = items.map((item) => scoreItem(item));
         scoredItems.sort((a, b) => {
           return direction === "asc"
             ? a.relevanceScore - b.relevanceScore
@@ -936,19 +706,23 @@ export async function handleSearchRequest(
         items = scoredItems.map((si) => si.item);
       } else {
         // 非相关性排序：先排序，评分延后到分页后再算
-        items = await sortItemsWithYield(items, sort, direction);
+        if (!sortsByTimestamp) items = await sortItemsWithYield(items, sort, direction);
       }
-    } else {
+    } else if (!sortsByTimestamp) {
       items = await sortItemsWithYield(items, sort, direction);
     }
   }
 
   // --- 7. 分页和格式化 ---
   // 快速路径中 items 可能已是分页后的结果，使用 initialItemIDs.length 作为总数
-  const isFastPathPaginated = !needsInMemoryFiltering && (sort === "dateAdded" || sort === "dateModified");
+  const isFastPathPaginated = !needsInMemoryFiltering && sortsByTimestamp;
   const total = isFastPathPaginated ? initialItemIDs.length : items.length;
   const paginatedItems = isFastPathPaginated ? items : items.slice(offset, offset + limit);
 
+  // 非相关性排序时只评当前页
+  if (useRelevanceScoring && sort !== "relevance") {
+    scoredItems = paginatedItems.map((item) => scoreItem(item));
+  }
   // 预构建评分 Map，避免 O(n) find
   const scoreMap = useRelevanceScoring
     ? new Map(scoredItems.map((si) => [si.item.id, si]))
@@ -961,29 +735,23 @@ export async function handleSearchRequest(
 
     // 添加附件信息（不含 filePath，避免同步文件 I/O）
     try {
-      const attachmentIDs = item.getAttachments();
-      if (attachmentIDs && attachmentIDs.length > 0) {
-        // 限制每个 item 最多 3 个附件
-        const cappedIDs = attachmentIDs.slice(0, 3);
-        const attachments: any[] = [];
-        for (const id of cappedIDs) {
-          const attachment = Zotero.Items.get(id);
-          if (attachment && attachment.isAttachment()) {
-            attachments.push({
-              key: attachment.key,
-              filename: attachment.attachmentFilename || '',
-              contentType: attachment.attachmentContentType || '',
-              linkMode: attachment.attachmentLinkMode
-            });
-          }
-        }
-        formatted.attachments = attachments;
-        if (attachmentIDs.length > 3) {
-          formatted.attachmentsTruncated = true;
-          formatted.totalAttachments = attachmentIDs.length;
-        }
-      } else {
-        formatted.attachments = [];
+      // 限制每个 item 最多 3 个附件；独立附件列出自身
+      const attachmentIDs = item.isAttachment()
+        ? [item.id]
+        : item.isNote()
+          ? []
+          : item.getAttachments();
+      const attachments = await loadItems(attachmentIDs.slice(0, 3));
+      formatted.attachments = attachments.map((attachment: any) => ({
+        key: attachment.key,
+        filename: attachment.attachmentFilename || '',
+        contentType: attachment.attachmentContentType || '',
+        linkMode: attachment.attachmentLinkMode,
+        ...(standaloneFilesOnly ? { filePath: attachment.getFilePath() || '' } : {}),
+      }));
+      if (attachmentIDs.length > 3) {
+        formatted.attachmentsTruncated = true;
+        formatted.totalAttachments = attachmentIDs.length;
       }
     } catch (error) {
       ztoolkit.log(`[SearchEngine] Error getting attachments for item ${item.key}: ${error}`, "warn");
@@ -996,31 +764,26 @@ export async function handleSearchRequest(
     }
 
     // 添加相关性评分信息
-    if (useRelevanceScoring) {
-      if (scoreMap) {
-        // sort=relevance 时评分已预计算
-        const scoredItem = scoreMap.get(item.id);
-        if (scoredItem) {
-          formatted.relevanceScore = scoredItem.relevanceScore;
-          formatted.matchedFields = scoredItem.matchedFields;
-        }
-      } else {
-        // 非 relevance 排序：延后到分页后，只评当前页的 items
-        const { score, matchedFields } = calculateRelevanceScore(item, params);
-        formatted.relevanceScore = score;
-        formatted.matchedFields = matchedFields;
-      }
+    const scoredItem = scoreMap?.get(item.id);
+    if (scoredItem) {
+      formatted.relevanceScore = Math.round(scoredItem.relevanceScore * 100) / 100;
+      formatted.matchedFields = scoredItem.matchedFields;
     }
 
     // 添加全文搜索匹配详情
-    if (params.fulltext && fulltextMatchDetails.has(item.id)) {
-      const matchDetails = fulltextMatchDetails.get(item.id);
+    const found = fulltextHits?.get(item);
+    if (found) {
       formatted.fulltextMatch = {
         query: params.fulltext,
         mode: params.fulltextMode || "both",
-        attachments: matchDetails.attachments || [],
-        notes: matchDetails.notes || [],
-        totalScore: matchDetails.score || 0
+        totalMatches: found.count,
+        matches: found.matches.slice(0, 3).map((match) => ({
+          type: match.type,
+          key: match.attachmentKey ?? match.noteKey,
+          filename: match.filename,
+          ...(match.page ? { page: match.page } : {}),
+          snippet: match.context,
+        })),
       };
     }
 
@@ -1044,6 +807,15 @@ export async function handleSearchRequest(
     searchTime: `${Date.now() - startTime}ms`,
     results,
   };
+
+  if (fulltextCoverage && (!fulltextCoverage.complete || fulltextCoverage.incompleteAttachments)) {
+    response.fulltextCoverage = {
+      ...fulltextCoverage,
+      ...(!fulltextCoverage.complete && {
+        message: `Time limit reached after ${fulltextCoverage.searchedTo} of ${fulltextCoverage.totalItems} items. Narrow the search with other filters, or use search_fulltext, which can continue.`,
+      }),
+    };
+  }
 
   // 添加标签统计信息
   if (Object.keys(matchedTagsStats).length > 0) {
@@ -1071,7 +843,7 @@ export async function handleSearchRequest(
 
   // 添加搜索类型信息
   const searchFeatures: string[] = [];
-  if (params.q) searchFeatures.push("fulltext");
+  if (fulltextPattern) searchFeatures.push("fulltext");
   if (queryTags.length > 0) searchFeatures.push("tags");
   if (params.yearRange) searchFeatures.push("dateRange");
   if (
@@ -1082,6 +854,7 @@ export async function handleSearchRequest(
     searchFeatures.push("advancedOperators");
   }
   if (useRelevanceScoring) searchFeatures.push("relevanceScoring");
+  if (standaloneFilesOnly) searchFeatures.push("standalone_attachments");
 
   response.searchFeatures = searchFeatures;
   response.version = "2.0"; // 标记为增强版搜索引擎
