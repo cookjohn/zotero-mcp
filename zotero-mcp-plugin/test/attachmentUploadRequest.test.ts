@@ -131,6 +131,24 @@ describe("attachment upload request (#115)", function () {
     if (!empty.ok) expect(empty.status).to.equal(400);
   });
 
+  it("ignores the form type curl sends by default and refuses multipart", function () {
+    const form = request();
+    form.headerText = form.headerText.replace(
+      "application/pdf",
+      "application/x-www-form-urlencoded",
+    );
+    const v = validateUploadRequest(form);
+    expect(v.ok && v.params.contentType).to.equal(undefined);
+    const multipart = request();
+    multipart.headerText = multipart.headerText.replace(
+      "application/pdf",
+      "multipart/form-data; boundary=x",
+    );
+    const refused = validateUploadRequest(multipart);
+    expect(refused.ok).to.equal(false);
+    if (!refused.ok) expect(refused.status).to.equal(400);
+  });
+
   it("passes title, libraryID and drops a generic content type", function () {
     const r = request(
       {},

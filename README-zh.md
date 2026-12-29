@@ -7,7 +7,7 @@ _This README is also available in: [:gb: English](./README.md) | :cn: 简体中�
 [![Node.js](https://img.shields.io/badge/Node.js-22-green)](https://nodejs.org)
 [![Plugin CI](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4-blue)](https://www.typescriptlang.org)
-[![Version](https://img.shields.io/badge/Version-1.9.0-brightgreen)]()
+[![Version](https://img.shields.io/badge/Version-1.10.0-brightgreen)]()
 [![EN doc](https://img.shields.io/badge/Document-English-blue.svg)](README.md)
 [![中文文档](https://img.shields.io/badge/文档-中文-blue.svg)](README-zh.md)
 
@@ -340,19 +340,22 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | `limit` / `offset` | number | 分页控制 |
 
 #### `search_annotations`
-按关键词、颜色或标签搜索批注，支持智能排序和相关性过滤。
+按关键词、颜色或标签搜索笔记，以及 PDF、EPUB 和网页快照中的批注。会搜索高亮原文、评论、笔记和标签；包含完整短语的排在最前，其次是包含更多词语的结果。不传 `q` 时按修改时间从新到旧排列。
 
 | 参数 | 类型 | 描述 |
 |---|---|---|
-| `q` | string | 搜索关键词（与 colors/tags 至少提供一个） |
+| `q` | string | 搜索的词语或短语，可省略 |
 | `itemKeys` | string[] | 限定搜索范围到指定条目 |
-| `types` | string[] | 批注类型：note/highlight/annotation/ink/text/image |
+| `types` | string[] | 批注类型：note（笔记）/highlight（高亮）/text（页面便签）/image（框选区域）/ink（手绘）/annotation（下划线、文本框） |
 | `colors` | string[] | 按颜色过滤（支持色名或 hex：yellow/red/green/blue/purple/orange） |
 | `tags` | string[] | 按标签过滤 |
-| `mode` | string | 内容处理模式 |
+| `minRelevance` | number | 相关性下限：1 表示包含完整短语，0.7 以下按命中的词语比例计算 |
+| `mode` | string | 每条批注返回的字符数：minimal(500)/preview(1500)/standard(3000)/complete(全部) |
+| `maxTokens` | number | 返回内容的 token 上限，放不下的批注留到下一页 |
+| `limit` / `offset` | number | 分页控制；`metadata.pagination` 带有 `nextOffset` 时，将其作为 `offset` 继续 |
 
 #### `search_fulltext`
-在所有文档全文中搜索，返回上下文片段和相关性评分。
+在附件、笔记和摘要的正文中查找短语，返回匹配处的上下文。
 
 | 参数 | 类型 | 描述 |
 |---|---|---|
@@ -360,39 +363,49 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | `itemKeys` | string[] | 限定搜索范围 |
 | `mode` | string | 处理模式 |
 | `contextLength` | number | 匹配上下文长度 |
+| `maxResults` | number | 最大结果数 |
 | `caseSensitive` | boolean | 区分大小写 |
+| `start` | number | 继续搜索较大的文献库：`coverage.complete` 为 false 时传入 `coverage.nextStart` |
+
+跨行的短语，以及 PDF 提取后中文词语内部多出空格的情况，都能匹配。PDF 的匹配结果带有页码 `page`，可以作为 `get_content` 的 `pages` 读取该页。搜索整个文献库时读取的是 Zotero 已索引的文本，`coverage` 会说明哪些内容没有搜到；传入 `itemKeys` 时，还会搜索长 PDF 中 Zotero 没有索引的页。
 
 #### `search_collections`
-按名称搜索分类。参数：`q`（搜索词）、`limit`（最大结果数）。
+按名称搜索各级分类。参数：`q`（必需，搜索词）、`limit`、`offset`。
 
 #### `get_item_details`
-获取单个文献的完整元数据（作者、日期、DOI、标签、附件、笔记等）。参数：`itemKey`（必需）、`mode`。
+获取单个文献的元数据：各字段、作者、标签、所属分类、附件，以及笔记的开头部分。参数：`itemKey`（必需）、`mode`。完整笔记用 `get_annotations` 读取。
 
 #### `get_item_abstract`
 获取条目的摘要/简介。参数：`itemKey`（必需）、`format`（json/text）。
 
 #### `get_content`
-统一内容提取工具：从条目或附件中获取 PDF 全文、笔记、摘要、网页快照等。
+读取 PDF、EPUB、网页快照、文本文件、笔记和摘要的文本。
 
 | 参数 | 类型 | 描述 |
 |---|---|---|
 | `itemKey` | string | 条目 Key（获取该条目下所有内容） |
 | `attachmentKey` | string | 附件 Key（获取特定附件内容） |
-| `mode` | string | minimal(500字符)/preview(1.5K)/standard(3K)/complete(无限制) |
+| `mode` | string | 每段文本从开头返回多少：minimal(500字符)/preview(1.5K)/standard(3K)/complete(全文，超过 30 万字符时分段返回) |
+| `offset` | number | 从第几个字符开始读；续读时传入上次返回的 `nextOffset` |
+| `limit` | number | 本次每段文本最多返回多少字符，优先于 `mode` |
+| `pages` | string | 只读指定的 PDF 页，如 `"5"` 或 `"3-7"`，按文件页序计数 |
 | `include` | object | 控制包含哪些内容：pdf/attachments/notes/abstract/webpage |
-| `contentControl` | object | 高级内容控制（preserveOriginal/allowExtended/maxContentLength 等） |
 | `format` | string | 输出格式：json（结构化）或 text（纯文本） |
+
+读不到文本的附件会列在 `metadata.skippedAttachments` 中并注明原因。EPUB 需要先由 Zotero 建立全文索引。
 
 ### 二、分类管理（4 个）
 
+列表以 `results` 返回，并附带 `pagination`；其中有 `nextOffset` 时，将其作为 `offset` 继续获取。
+
 #### `get_collections`
-获取文献库中所有分类列表。参数：`mode`、`limit`、`offset`。
+获取顶层分类，或 `parentCollection` 的下级分类；`recursive` 为 true 时返回整个分类树。参数：`parentCollection`、`recursive`、`mode`、`limit`、`offset`。
 
 #### `get_collection_details`
 获取特定分类的详细信息。参数：`collectionKey`（必需）。
 
 #### `get_collection_items`
-获取指定分类中的条目列表。参数：`collectionKey`（必需）、`limit`、`offset`。
+列出分类中的条目，包含标题、作者、年份、刊名、DOI 和标签。参数：`collectionKey`（必需）、`fields`（改为返回指定字段，如 `["abstractNote"]`）、`limit`、`offset`。
 
 #### `get_subcollections`
 获取子分类列表。参数：`collectionKey`（必需）、`limit`、`offset`、`recursive`（是否递归）。
@@ -415,18 +428,22 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | 参数 | 类型 | 描述 |
 |---|---|---|
 | `query` | string | **必需**，自然语言查询（如 "机器学习在医疗中的应用"） |
-| `topK` | number | 返回结果数量（默认 10） |
-| `minScore` | number | 最低相似度（0-1，默认 0.3） |
-| `language` | string | 语言过滤：zh/en/all |
+| `topK` | number | 返回结果数量（默认 10，最多 200） |
+| `minScore` | number | 最低相似度（0-1，默认 0.1） |
+| `language` | string | 只搜索某种语言的文本：zh/en/all（默认 all，与查询语言无关） |
 | `rerank` | boolean | 是否重排序（默认跟随设置） |
 
 **重排序为可选功能，默认关闭。** 在语义搜索设置中启用「搜索结果重排序」，并填写任意兼容 Cohere/Jina `/rerank` 格式的服务和模型。启用后，向量搜索先给出候选文献（默认 30 篇），再由重排序模型排序。每次搜索会把查询内容、候选文献的标题和匹配段落发送给该服务，可能产生费用。重排后的结果中，`score` 是重排序相关性，`vectorScore` 是向量相似度；`metadata.rerank` 说明重排序是否生效。服务出错时保留向量搜索的顺序。
 
 #### `find_similar`
-基于指定条目发现语义相似的文献。参数：`itemKey`（必需）、`topK`、`minScore`。
+基于指定条目发现语义相似的文献。参数：`itemKey`（必需，条目须已建立索引）、`topK`（默认 5，最多 200）、`minScore`（默认 0.3）。
 
 #### `semantic_status`
-查看语义搜索服务的状态、索引统计和覆盖率。无需参数。
+查看语义搜索服务的状态和索引统计。无需参数。
+
+**索引范围：**「我的文库」中的普通条目，包括标题、摘要、PDF、EPUB、纯文本附件和 PDF 批注；不包括笔记、网页快照和群组文库。更新索引时会处理改动过的条目、新增的批注和被替换的文件。回收站中的条目不会出现在结果里，彻底删除的条目会从索引中移除。
+
+索引只对应一个嵌入模型。不同模型的向量无法比较，因此更换模型后，搜索和更新会提示重建索引。API 出错时，在设置中启动的索引会暂停，可以继续；从菜单或后台启动的索引会结束，下次更新时再处理剩余条目。
 
 **扫描版 PDF 的 OCR 是实验功能，默认关闭。** 在语义搜索设置中启用「扫描版 PDF 的 OCR」后，插件会在索引或读取内容时识别纯图片扫描件。能提取文字的 PDF 会跳过 OCR。
 
@@ -438,7 +455,7 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 ### 四、全文数据库（1 个）
 
 #### `fulltext_database`
-访问缓存的全文内容数据库（只读）。
+访问缓存的全文内容数据库（只读）。`search` 按匹配次数对所有匹配条目排序，并返回总数 `totalMatches`。其中保存的是建立语义索引时的文本；要搜索整个文献库，请使用 `search_fulltext`。
 
 | 参数 | 类型 | 描述 |
 |---|---|---|

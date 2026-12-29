@@ -176,3 +176,29 @@ export async function flushNotifierCommits(maxWaitMs = 2000): Promise<boolean> {
   }
   return completed;
 }
+
+/**
+ * Run a change to a cached Zotero object and undo it in memory when it fails.
+ *
+ * Zotero hands out one shared object per item or collection. Without this, a
+ * field set before a later one is refused stays on that object, is shown to
+ * the user and is written by the next save, whoever triggers it.
+ */
+export async function revertOnError<T>(
+  objects: any | any[],
+  change: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await change();
+  } catch (error) {
+    for (const object of Array.isArray(objects) ? objects : [objects]) {
+      try {
+        await object.reload(null, true);
+        object._clearChanged?.();
+      } catch (e) {
+        ztoolkit.log(`[Write] Could not reload ${object?.key}: ${e}`, "error");
+      }
+    }
+    throw error;
+  }
+}

@@ -7,7 +7,7 @@ _This README is also available in: [:cn: 简体中文](./README-zh.md) | :gb: En
 [![Node.js](https://img.shields.io/badge/Node.js-22-green)](https://nodejs.org)
 [![Plugin CI](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4-blue)](https://www.typescriptlang.org)
-[![Version](https://img.shields.io/badge/Version-1.9.0-brightgreen)]()
+[![Version](https://img.shields.io/badge/Version-1.10.0-brightgreen)]()
 [![EN doc](https://img.shields.io/badge/Document-English-blue.svg)](README.md)
 [![中文文档](https://img.shields.io/badge/文档-中文-blue.svg)](README-zh.md)
 
@@ -214,36 +214,49 @@ Advanced library search with multi-dimensional filtering, boolean operators, rel
 - `q`, `title`, `titleOperator`, `yearRange`, `fulltext`, `fulltextMode`, `itemType`, `includeAttachments`, `mode` (minimal/preview/standard/complete), `relevanceScoring`, `sort`, `limit`, `offset`
 
 #### `search_annotations`
-Search annotations by query, colors, or tags with intelligent ranking.
-- `q`, `itemKeys`, `types` (note/highlight/annotation/ink/text/image), `colors`, `tags`, `mode`, `limit`, `offset`
+Search notes and the annotations in PDFs, EPUBs and snapshots by words, colors or tags.
+- `q`: the whole phrase ranks first, then entries with more of its words. Highlighted text, comments, notes and tags are searched. Without `q` the newest entries come first.
+- `itemKeys`, `types` (note/highlight/annotation/ink/text/image), `colors`, `tags`, `minRelevance`, `mode`, `maxTokens`, `limit`, `offset`
+
+`text` is a sticky note on a page and `annotation` an underline or text box. When `metadata.pagination` has a `nextOffset`, pass it as `offset` to continue.
 
 #### `search_fulltext`
-Full-text search across all document content with context snippets.
-- `q` (required), `itemKeys`, `mode`, `contextLength`, `caseSensitive`
+Find a phrase in the text of attachments, notes and abstracts, with the surrounding context.
+- `q` (required), `itemKeys`, `mode`, `contextLength`, `maxResults`, `caseSensitive`
+- `start`: continue a search of a large library. When `coverage.complete` is false, pass `coverage.nextStart`.
+
+Phrases are found across line breaks, and across the spaces that PDF extraction leaves inside Chinese or Japanese words. PDF matches include the `page`, which `get_content` accepts as `pages`. A search of the whole library reads the text Zotero has indexed; `coverage` says what it could not search. Pass `itemKeys` to also search the pages of long PDFs that Zotero did not index.
 
 #### `search_collections`
-Search collections by name. Params: `q`, `limit`.
+Search collections of all levels by name. Params: `q` (required), `limit`, `offset`.
 
 #### `get_item_details`
-Get complete metadata for a single item. Params: `itemKey` (required), `mode`.
+Get the metadata of one item: fields, creators, tags, collections, attachments and the beginning of its notes. Params: `itemKey` (required), `mode`. `get_annotations` returns the notes in full.
 
 #### `get_item_abstract`
 Get item abstract/summary. Params: `itemKey` (required), `format` (json/text).
 
 #### `get_content`
-Unified content extraction: PDF full-text, notes, abstracts, webpage snapshots from items or specific attachments.
-- `itemKey`, `attachmentKey`, `mode`, `include` (pdf/attachments/notes/abstract/webpage), `contentControl`, `format` (json/text)
+Read the text of PDFs, EPUBs, webpage snapshots, text files, notes and abstracts.
+- `itemKey` or `attachmentKey` (one is required), `include` (pdf/attachments/notes/abstract/webpage), `format` (json/text)
+- `mode`: how much to return per text, from its beginning: minimal (500 characters), preview (1.5K), standard (3K), complete (everything; texts over 300K characters are continued)
+- `offset`, `limit`: read a long text in parts. Pass the returned `nextOffset` as `offset` to continue.
+- `pages`: read specific PDF pages, such as `"5"` or `"3-7"`. Pages count from the start of the file.
+
+Attachments without readable text are listed in `metadata.skippedAttachments` with the reason. EPUBs need to be indexed by Zotero first.
 
 ### 2. Collection Management (4 tools)
 
+Lists come as `results` with `pagination`. When it has a `nextOffset`, pass it as `offset` to continue.
+
 #### `get_collections`
-Get all collections. Params: `mode`, `limit`, `offset`.
+Get the top-level collections, the children of `parentCollection`, or with `recursive` the whole tree. Params: `parentCollection`, `recursive`, `mode`, `limit`, `offset`.
 
 #### `get_collection_details`
 Get details of a specific collection. Params: `collectionKey` (required).
 
 #### `get_collection_items`
-Get items in a collection. Params: `collectionKey` (required), `limit`, `offset`.
+List the items of a collection with title, creators, year, publication, DOI and tags. Params: `collectionKey` (required), `fields` (return these fields instead, such as `["abstractNote"]`), `limit`, `offset`.
 
 #### `get_subcollections`
 Get subcollections. Params: `collectionKey` (required), `limit`, `offset`, `recursive`.
@@ -262,16 +275,20 @@ Under **Semantic Search → Index**, the PDF character limit applies separately 
 
 #### `semantic_search`
 AI-powered semantic search using embedding vectors. Finds conceptually related content even without exact keyword matches.
-- `query` (required), `topK`, `minScore`, `language` (zh/en/all), `rerank` (boolean, defaults to the setting)
+- `query` (required), `topK` (default 10, max 200), `minScore` (default 0.1), `language` (zh/en/all, default all: the language of the query does not matter), `rerank` (boolean, defaults to the setting)
 
 **Reranking is optional and off by default.** Enable *Rerank Search Results* in the semantic search settings and enter any Cohere/Jina-compatible `/rerank` service and model. Vector search then supplies the candidates (30 items by default) and the rerank model orders them. Each search sends the query plus the titles and matching passages of the candidates to that service, which may charge for it. In reranked results `score` is the rerank relevance and `vectorScore` the embedding similarity. `metadata.rerank` reports whether reranking was applied. If the service fails, results keep the vector order.
 
 #### `find_similar`
 Find items semantically similar to a given item.
-- `itemKey` (required), `topK`, `minScore`
+- `itemKey` (required, must be indexed), `topK` (default 5, max 200), `minScore` (default 0.3)
 
 #### `semantic_status`
 Get semantic search service status and index statistics. No parameters required.
+
+**What is indexed:** the regular items of My Library with title, abstract, PDF, EPUB and plain-text attachments and PDF annotations. Notes, web snapshots and group libraries are not. Updating the index picks up changed items, new annotations and replaced files. Items in the trash are hidden from the results, and erased items are removed from the index.
+
+The index belongs to one embedding model. After switching to another model, searches and updates ask you to rebuild the index, because vectors of different models cannot be compared. If the API fails, a build started in the settings pauses and can be resumed; one started from a menu or in the background ends, and the next one continues with the remaining items.
 
 **OCR for scanned PDFs is experimental and off by default.** Enable *OCR for Scanned PDFs* in the semantic search settings to recognize image-only PDFs when indexing or reading content. PDFs with extractable text skip OCR.
 
@@ -285,6 +302,8 @@ The plugin caches recognized text per attachment. Use *Clear OCR Cache* in setti
 #### `fulltext_database`
 Access cached full-text content database (read-only).
 - `action` (required: list/search/get/stats), `query`, `itemKeys`, `limit`
+
+`search` ranks all matching items by the number of matches and reports `totalMatches`. The database holds the text saved when semantic indexing ran. To search the whole library, use `search_fulltext`.
 
 ### 5. Write Operations (6 tools, can be disabled in preferences)
 

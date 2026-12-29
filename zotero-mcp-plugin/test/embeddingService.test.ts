@@ -267,5 +267,78 @@ describe("EmbeddingService NVIDIA NIM support", function () {
     expect(apiError.statusCode).to.equal(410);
     expect(apiError.retryable).to.equal(false);
     expect(apiError.getUserMessage()).to.include("410");
+    expect(apiError.getUserMessage()).to.include("has been retired");
+  });
+
+  // Errors as Zotero.HTTP throws them
+  const failWith = async (error: unknown) => {
+    installStubs({ error });
+    return createService()
+      .embed("text")
+      .catch((e: EmbeddingAPIError) => e) as Promise<EmbeddingAPIError>;
+  };
+  const statusError = (status: number, body: unknown = {}) => ({
+    status,
+    message: `HTTP POST https://dns.network.test/v1/embeddings failed with status code ${status}`,
+    xmlhttp: { status, response: body, getResponseHeader: () => "300" },
+  });
+
+  it("recognizes that there was no connection", async function () {
+    for (const error of [
+      statusError(0),
+      new Error("Request timed out after 30000 ms"),
+      new Error("Request could not be completed because Zotero is offline"),
+    ]) {
+      expect((await failWith(error)).type).to.equal("network");
+    }
+  });
+
+  it("goes by the HTTP status, not by words in the address", async function () {
+    const types: Record<number, string> = {
+      400: "invalid_request",
+      401: "auth",
+      402: "auth",
+      403: "auth",
+      404: "config",
+      413: "payload_too_large",
+      422: "invalid_request",
+      429: "rate_limit",
+      500: "server",
+      503: "server",
+      418: "unknown",
+    };
+    for (const [status, type] of Object.entries(types)) {
+      expect((await failWith(statusError(Number(status)))).type, status).to.equal(type);
+    }
+  });
+
+  it("passes on what the server said", async function () {
+    const missing = await failWith(statusError(404, { error: 'model "x" not found' }));
+    expect(missing.getUserMessage()).to.include("404").and.to.include('model "x" not found');
+    const quota = await failWith(statusError(429, { error: { message: "You exceeded your current quota" } }));
+    expect(quota.type).to.equal("auth");
+    expect(quota.getUserMessage()).to.include("quota");
+    const limit = await failWith(statusError(429));
+    expect(limit.retryAfterMs).to.equal(300000);
+    const tooLong = await failWith(statusError(400, { error: "the input length exceeds the context length" }));
+    expect(tooLong.type).to.equal("payload_too_large");
+  });
+
+  it("refuses an answer with too few embeddings", async function () {
+    installStubs({ response: { status: 200, response: { data: [{ index: 0, embedding: [1, 2] }] } } });
+    const error = await createService()
+      .embedBatch([{ id: "a", text: "one" }, { id: "b", text: "two" }])
+      .catch((e: unknown) => e);
+    expect(error).to.be.instanceOf(EmbeddingAPIError);
+    expect((error as Error).message).to.include("expected 2 embeddings, got 1");
+  });
+
+  it("follows a changed address without a restart", async function () {
+    const { calls } = installStubs();
+    const service = createService();
+    await service.embed("text");
+    service.updateConfig({ apiBase: "http://localhost:11434" });
+    await service.embed("text").catch(() => undefined);
+    expect(calls[1].url).to.equal("http://localhost:11434/api/embed");
   });
 });

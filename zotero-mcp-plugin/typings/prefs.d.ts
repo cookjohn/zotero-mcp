@@ -9,6 +9,10 @@ declare namespace _ZoteroTypes {
     PluginPrefsMap: {
       "mcp.server.enabled": boolean;
       "mcp.server.port": number;
+      "mcp.server.allowRemote": boolean;
+      "write.enabled": boolean;
+      "semantic.enabled": boolean;
+      "semantic.autoUpdate": boolean;
       "upload.maxBytes": number;
       "semantic.maxFullTextLength": number;
       "ocr.enabled": boolean;

@@ -4,7 +4,7 @@
  */
 
 import { PDFProcessor } from "./pdfProcessor";
-import { TextFormatter } from "./textFormatter";
+import { normalizePdfText } from "./pdfTextNormalizer";
 import { readZoteroCachedFulltext } from "./zoteroFulltextCache";
 import { choosePdfSource, type PdfTextSource } from "./pdfSourceSelection";
 import {
@@ -30,6 +30,8 @@ export interface PdfTextResult {
   text: string;
   source: PdfTextSource;
   warnings: string[];
+  /** Offset of each page in `text`; empty when the source has no page info. */
+  pageStarts: number[];
 }
 
 /** Structural view of PDFProcessor so callers and tests can supply a stub. */
@@ -39,7 +41,36 @@ export interface PdfWorkerLike {
   terminate(): void;
 }
 
-async function isCacheComplete(attachment: any): Promise<boolean> {
+/**
+ * IDs of all attachments that Zotero indexed completely. isFullyIndexed() runs
+ * two queries per attachment, which adds up to seconds for a whole library.
+ * Null when the query fails; isZoteroTextComplete() then asks Zotero.
+ */
+export async function loadFullyIndexedIDs(): Promise<Set<number> | null> {
+  try {
+    // Same conditions as Zotero.Fulltext.getIndexedState()
+    const ids: number[] = await Zotero.DB.columnQueryAsync(
+      "SELECT itemID FROM fulltextItems WHERE synced != ? AND (" +
+        "(indexedPages > 0 AND indexedPages >= COALESCE(totalPages, 0)) OR " +
+        "(indexedPages IS NULL AND indexedChars > 0 AND indexedChars >= COALESCE(totalChars, 0)))",
+      [Zotero.Fulltext.SYNC_STATE_MISSING],
+    );
+    return new Set(ids);
+  } catch (error) {
+    ztoolkit.log(`[PdfSource] Could not list indexed attachments: ${error}`, "warn");
+    return null;
+  }
+}
+
+/**
+ * Whether Zotero indexed the whole attachment rather than its first pages.
+ * @param fullyIndexed result of loadFullyIndexedIDs(), to save the queries
+ */
+export async function isZoteroTextComplete(
+  attachment: any,
+  fullyIndexed?: Set<number> | null,
+): Promise<boolean> {
+  if (fullyIndexed) return fullyIndexed.has(attachment.id);
   const fulltext = Zotero?.Fulltext;
   try {
     // Preferred: Zotero's own notion of "fully indexed", which accounts for
@@ -81,7 +112,7 @@ async function ocrOrNoTextLayer(
   if (ocr && filePath) {
     try {
       const result = await ocr.recognize(attachment, filePath);
-      const text = TextFormatter.formatPDFText(result.text);
+      const { text } = normalizePdfText(result.text);
       if (text.trim()) {
         return {
           text,
@@ -90,6 +121,8 @@ async function ocrOrNoTextLayer(
             `Text obtained via OCR (${result.provider}, ${result.pages} page(s)${result.fromCache ? ", cached" : ""}).`,
             ...result.warnings,
           ],
+          // OCR providers join pages without a page separator.
+          pageStarts: [],
         };
       }
       ztoolkit.log(
@@ -129,12 +162,16 @@ export async function extractPdfText(
      * plugin's opt-in OCR service; pass null to disable the fallback.
      */
     ocr?: OcrLike | null;
+    /** See isZoteroTextComplete(). */
+    fullyIndexed?: Set<number> | null;
   } = {},
 ): Promise<PdfTextResult> {
   const attachmentLabel = attachment?.key ?? "attachment";
   const ocr = options.ocr === null ? null : (options.ocr ?? getOcrService());
   const cachedText = await readZoteroCachedFulltext(attachment);
-  const cacheComplete = cachedText ? await isCacheComplete(attachment) : false;
+  const cacheComplete = cachedText
+    ? await isZoteroTextComplete(attachment, options.fullyIndexed)
+    : false;
   const filePath = options.filePath ?? null;
 
   let workerText: string | null = null;
@@ -189,7 +226,17 @@ export async function extractPdfText(
     );
   }
 
-  const text = TextFormatter.formatPDFText(decision.text);
+  // The decision carries a placeholder sentence; never pass it on as content.
+  if (decision.source === "pdf_worker_timeout") {
+    throw new PdfTextExtractionError(
+      "extraction_failed",
+      attachmentLabel,
+      `PDF attachment ${attachmentLabel} could not be extracted: ${workerError}. ` +
+        `Raise the PDF timeout or index the file in Zotero first.`,
+    );
+  }
+
+  const { text, pageStarts } = normalizePdfText(decision.text);
   if (!text.trim()) {
     return ocrOrNoTextLayer(attachment, attachmentLabel, filePath, ocr);
   }
@@ -198,5 +245,6 @@ export async function extractPdfText(
     text,
     source: decision.source,
     warnings: decision.warnings,
+    pageStarts,
   };
 }

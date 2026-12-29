@@ -55,7 +55,7 @@ export interface HttpRequestRead {
   body: string;
   /** Raw body bytes, exactly `contentLength` bytes worth when complete. */
   bodyBytes: Uint8Array;
-  /** Declared Content-Length in bytes (0 when absent). */
+  /** Declared Content-Length in bytes (0 when absent; decoded size when chunked). */
   contentLength: number;
   /** Body bytes actually received; less than contentLength when truncated. */
   bodyBytesRead: number;
@@ -66,7 +66,7 @@ export interface HttpRequestRead {
   /** False when headers never terminated or the body never reached Content-Length. */
   complete: boolean;
   /** Set when the read stopped early; used for diagnostics. */
-  incompleteReason?: "no-data" | "headers-truncated" | "body-truncated" | "too-large";
+  incompleteReason?: "no-data" | "headers-truncated" | "body-truncated" | "body-malformed" | "too-large";
 }
 
 const CR = 0x0d;
@@ -117,6 +117,75 @@ export function parseContentLength(headerText: string): number {
   if (!match) return 0;
   const value = parseInt(match[1], 10);
   return Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+/** True when the body is sent in chunks instead of with a Content-Length. */
+export function isChunked(headerText: string): boolean {
+  return /^Transfer-Encoding:[^\r\n]*\bchunked[ \t]*$/im.test(headerText);
+}
+
+/**
+ * Incremental decoder for a chunked body (RFC 9112, 7.1). Clients that
+ * serialise JSON straight into the request, such as .NET's JsonContent, do
+ * not know the length up front and send it this way.
+ */
+class ChunkedBody {
+  private pos: number;
+  private inTrailer = false;
+  private parts: Uint8Array[] = [];
+  private size = 0;
+  /** Offset just past the body once it is complete, otherwise -1. */
+  end = -1;
+  malformed = false;
+
+  constructor(start: number) {
+    this.pos = start;
+  }
+
+  /** Consume every chunk that has fully arrived. */
+  advance(bytes: Uint8Array, length: number): void {
+    while (this.end < 0 && !this.malformed) {
+      let eol = this.pos;
+      while (eol + 1 < length && !(bytes[eol] === CR && bytes[eol + 1] === LF)) {
+        eol++;
+      }
+      if (eol + 1 >= length) return;
+      if (this.inTrailer) {
+        if (eol === this.pos) this.end = eol + 2;
+        this.pos = eol + 2;
+        continue;
+      }
+      const sizeText = decodeUtf8(bytes.subarray(this.pos, eol))
+        .split(";")[0]
+        .trim();
+      if (!/^[0-9a-f]{1,8}$/i.test(sizeText)) {
+        this.malformed = true;
+        return;
+      }
+      const chunkSize = parseInt(sizeText, 16);
+      const dataStart = eol + 2;
+      if (chunkSize === 0) {
+        this.inTrailer = true;
+        this.pos = dataStart;
+        continue;
+      }
+      if (dataStart + chunkSize + 2 > length) return;
+      // Copy: the shared buffer is replaced when it grows
+      this.parts.push(bytes.slice(dataStart, dataStart + chunkSize));
+      this.size += chunkSize;
+      this.pos = dataStart + chunkSize + 2;
+    }
+  }
+
+  body(): Uint8Array {
+    const out = new Uint8Array(this.size);
+    let offset = 0;
+    for (const part of this.parts) {
+      out.set(part, offset);
+      offset += part.length;
+    }
+    return out;
+  }
 }
 
 /** Growable byte buffer. Avoids re-allocating per chunk. */
@@ -173,6 +242,7 @@ export async function readHttpRequest(
   let contentLength = 0;
   let headerText = "";
   let bodyEnd = -1;
+  let chunked: ChunkedBody | undefined;
   let incompleteReason: HttpRequestRead["incompleteReason"];
 
   // Single loop for both phases: the target end offset is unknown until the
@@ -233,6 +303,14 @@ export async function readHttpRequest(
 
     waitAttempts = 0;
     buffer.append(chunk);
+    if (chunked) {
+      chunked.advance(buffer.bytes(), buffer.length);
+      if (chunked.end >= 0) bodyEnd = chunked.end;
+      if (chunked.malformed) {
+        incompleteReason = "body-malformed";
+        break;
+      }
+    }
 
     if (headerEnd < 0) {
       const found = indexOfHeaderTerminator(
@@ -251,6 +329,15 @@ export async function readHttpRequest(
           maxRequestSize = limits.maxRequestSize ?? maxRequestSize;
           maxWaitAttempts = limits.maxWaitAttempts ?? maxWaitAttempts;
           rawBody = limits.rawBody === true;
+        }
+        if (isChunked(headerText)) {
+          chunked = new ChunkedBody(headerEnd + 4);
+          chunked.advance(buffer.bytes(), buffer.length);
+          bodyEnd = chunked.end;
+          if (chunked.malformed) {
+            incompleteReason = "body-malformed";
+            break;
+          }
         }
         // Refuse an oversized declared body up front instead of reading
         // (and buffering) up to the cap first.
@@ -278,6 +365,21 @@ export async function readHttpRequest(
 
   const bodyStart = headerEnd + 4;
   const bodyBytesRead = Math.max(0, buffer.length - bodyStart);
+  if (chunked) {
+    const bodyBytes = chunked.body();
+    const complete = chunked.end >= 0 && !incompleteReason;
+    return {
+      headerText,
+      body: rawBody ? "" : decodeUtf8(bodyBytes),
+      bodyBytes,
+      contentLength: bodyBytes.length,
+      bodyBytesRead: complete ? bodyBytes.length : bodyBytesRead,
+      totalBytesRead: buffer.length,
+      trailingBytes: complete ? buffer.length - chunked.end : 0,
+      complete,
+      incompleteReason: complete ? undefined : incompleteReason ?? "body-truncated",
+    };
+  }
   const complete = bodyBytesRead >= contentLength && !incompleteReason;
 
   const bodyBytes = buffer.slice(bodyStart, bodyStart + contentLength);

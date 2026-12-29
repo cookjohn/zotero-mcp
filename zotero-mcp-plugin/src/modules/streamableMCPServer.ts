@@ -18,17 +18,32 @@ import {
   handleRemoveItemsFromCollection,
 } from './apiHandlers';
 import { UnifiedContentExtractor } from './unifiedContentExtractor';
-import { SmartAnnotationExtractor } from './smartAnnotationExtractor';
+import { isFailedResult, serializeToolResult } from './toolResult';
+import { AnnotationService } from './annotationService';
+import { isLibraryUnspecified, openLibrary, resolveLibraryID } from './libraryId';
 import { MCPSettingsService } from './mcpSettingsService';
+import { negotiateProtocolVersion, PROTOCOL_VERSIONS, unsupportedProtocolVersion } from './mcpProtocol';
 import { getSemanticSearchService, SemanticSearchService } from './semantic';
+import { parseSemanticSearchArguments } from './semantic/searchArguments';
+import { parseCount } from './searchQuery';
 import { getToolRegistry } from './toolRegistry';
 import { version as pluginVersion } from '../../package.json';
 import {
   commitNotifierQueue,
   createNotifierQueue,
   notifierSaveOptions,
+  revertOnError,
   runSerializedWrite,
 } from './deferredNotifierCommitter';
+import {
+  appendToNoteHtml,
+  isbnFieldContains,
+  normalizeCreators,
+  normalizeFields,
+  normalizeTags,
+  toNativePath,
+} from './writeArguments';
+import { markdownToNoteHtml } from './noteMarkdown';
 import { CitationExportService } from './citationExportService';
 
 export interface MCPRequest {
@@ -83,7 +98,7 @@ export class StreamableMCPServer {
   /**
    * Handle incoming MCP requests and return HTTP response
    */
-  async handleMCPRequest(requestBody: string): Promise<{ status: number; statusText: string; headers: any; body: string }> {
+  async handleMCPRequest(requestBody: string, headers = ""): Promise<{ status: number; statusText: string; headers: any; body: string }> {
     let parsedRequest: unknown;
 
     try {
@@ -137,6 +152,22 @@ export class StreamableMCPServer {
           statusText: "Bad Request",
           headers: { "Content-Type": "application/json; charset=utf-8" },
           body: JSON.stringify(invalidRequest)
+        };
+      }
+
+      const unsupported = unsupportedProtocolVersion(headers);
+      if (unsupported && request.method !== 'initialize') {
+        const versionError = this.createError(
+          request.id ?? null,
+          -32600,
+          `Unsupported MCP-Protocol-Version: ${unsupported}. Send initialize to agree on a version.`,
+          { supported: PROTOCOL_VERSIONS, requested: unsupported },
+        );
+        return {
+          status: 400,
+          statusText: "Bad Request",
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+          body: JSON.stringify(versionError)
         };
       }
 
@@ -255,15 +286,9 @@ export class StreamableMCPServer {
     
     // Create standard MCP initialize response (no custom fields)
     return this.createResponse(request.id ?? null, {
-      protocolVersion: '2024-11-05',
-      capabilities: {
-        tools: {
-          listChanged: true,
-        },
-        logging: {},
-        prompts: {},
-        resources: {},
-      },
+      protocolVersion: negotiateProtocolVersion(request.params?.protocolVersion),
+      // Only what the server does: it has no way to announce a changed list
+      capabilities: { tools: {} },
       serverInfo: this.serverInfo,
     });
   }
@@ -322,7 +347,7 @@ export class StreamableMCPServer {
       {
         name: 'search_library',
         ...readOnly,
-        description: 'Search the Zotero library with advanced parameters, boolean operators, relevance scoring, and pagination. Results are from user\'s personal library. Use itemKey with get_content for full text. To find standalone PDFs without metadata, use itemType="attachment" with includeAttachments="true".',
+        description: 'Search the Zotero library. All given conditions must match. Results are paginated; pagination.total is the number of matches. Use the returned key as itemKey with get_content for full text. To find standalone PDFs without metadata, use itemType="attachment".',
         inputSchema: {
           type: 'object',
           properties: {
@@ -337,8 +362,20 @@ export class StreamableMCPServer {
               enum: ['contains', 'exact', 'startsWith', 'endsWith', 'regex'],
               description: 'Title search operator'
             },
-            yearRange: { type: 'string', description: 'Year range (e.g., "2020-2023")' },
-            fulltext: { type: 'string', description: 'Full-text search in attachments and notes' },
+            creator: { type: 'string', description: 'Author or editor name contains this text' },
+            tags: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Filter by tags'
+            },
+            tagMode: {
+              type: 'string',
+              enum: ['any', 'all', 'none'],
+              description: 'Whether any (default), all or none of the tags must be present'
+            },
+            collection: { type: 'string', description: 'Only items filed directly in the collection with this key' },
+            yearRange: { type: 'string', description: 'Years, e.g. "2020-2023", "2020-", "-2023" or "2020". Items without a date are left out.' },
+            fulltext: { type: 'string', description: 'Text to find in attachments and notes, combined with the other conditions' },
             fulltextMode: {
               type: 'string',
               enum: ['attachment', 'note', 'both'],
@@ -347,7 +384,7 @@ export class StreamableMCPServer {
             fulltextOperator: {
               type: 'string',
               enum: ['contains', 'exact', 'regex'],
-              description: 'Full-text search operator (default: contains)'
+              description: 'contains: the phrase anywhere (default); exact: the phrase as whole words; regex: a regular expression'
             },
             itemType: {
               type: 'string',
@@ -356,7 +393,7 @@ export class StreamableMCPServer {
             includeAttachments: {
               type: 'string',
               enum: ['true', 'false'],
-              description: 'Include standalone attachment items (e.g., PDFs without parent item) in results. Must be "true" when itemType is "attachment". Default: false.'
+              description: 'Include standalone attachment items (e.g., PDFs without parent item) in results. Not needed with itemType="attachment". Default: false.'
             },
             mode: {
               type: 'string',
@@ -366,8 +403,13 @@ export class StreamableMCPServer {
             relevanceScoring: { type: 'boolean', description: 'Enable relevance scoring' },
             sort: {
               type: 'string',
-              enum: ['relevance', 'date', 'title', 'year'],
-              description: 'Sort order'
+              enum: ['relevance', 'date', 'title', 'year', 'creator', 'dateAdded', 'dateModified'],
+              description: 'Sort field (default: dateAdded)'
+            },
+            direction: {
+              type: 'string',
+              enum: ['asc', 'desc'],
+              description: 'Default: asc for title and creator, desc (newest or best first) otherwise'
             },
             limit: { type: 'number', description: 'Maximum results to return (overrides mode default)' },
             offset: { type: 'number', description: 'Pagination offset' },
@@ -391,7 +433,7 @@ export class StreamableMCPServer {
       {
         name: 'search_annotations',
         ...readOnly,
-        description: 'Search and filter annotations (highlights, notes, comments) by query, colors, or tags. Returns user\'s personal research notes with relevance scoring. Preserve exact wording when quoting.',
+        description: 'Search the user\'s notes and the annotations in PDFs, EPUBs and snapshots by words, colors or tags. Entries matching the whole phrase or more of the words come first; without q the newest come first. itemKey is the item an entry belongs to. When metadata.pagination has nextOffset, repeat with that offset. Preserve exact wording when quoting.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -399,11 +441,11 @@ export class StreamableMCPServer {
               type: 'number',
               description: 'Optional target Zotero library ID. Defaults to the user library when omitted.'
             },
-            q: { type: 'string', description: 'Search query (optional if colors or tags provided)' },
+            q: { type: 'string', description: 'Words or a phrase to find in notes, highlighted text, comments and tags. Optional.' },
             itemKeys: {
               type: 'array',
               items: { type: 'string' },
-              description: 'Limit search to specific items'
+              description: 'Limit search to these items or attachments'
             },
             types: {
               type: 'array',
@@ -411,7 +453,7 @@ export class StreamableMCPServer {
                 type: 'string',
                 enum: ['note', 'highlight', 'annotation', 'ink', 'text', 'image']
               },
-              description: 'Types of annotations to search'
+              description: 'Only these types: note = Zotero note, highlight, text = sticky note on a page, image = marked area, ink = drawing, annotation = underline or text box. Default: all with text, a comment or tags.'
             },
             colors: {
               type: 'array',
@@ -426,29 +468,28 @@ export class StreamableMCPServer {
             mode: {
               type: 'string',
               enum: ['standard', 'preview', 'complete', 'minimal'],
-              description: 'Content processing mode (uses user setting default if not specified)'
+              description: 'Characters per entry: minimal 500, preview 1500, standard 3000, complete all. Uses the user setting if not specified.'
             },
             maxTokens: {
               type: 'number',
-              description: 'Token budget (uses user setting default if not specified)'
+              description: 'Token budget of the response; entries beyond it follow at nextOffset. Uses the user setting if not specified.'
             },
             minRelevance: {
               type: 'number',
               minimum: 0,
               maximum: 1,
               default: 0.1,
-              description: 'Minimum relevance threshold (only applies when q is provided)'
+              description: 'Leave out less relevant results: 1 = contains the whole phrase, up to 0.7 = share of the words found'
             },
-            limit: { type: 'number', default: 15, description: 'Maximum results' },
+            limit: { type: 'number', description: 'Maximum results (default 15 to 200, depending on the mode)' },
             offset: { type: 'number', default: 0, description: 'Pagination offset' }
           },
-          description: 'Requires at least one of: q (query), colors, or tags'
         },
       },
       {
         name: 'get_item_details',
         ...readOnly,
-        description: 'Get detailed bibliographic metadata for a specific item (title, authors, dates, identifiers, attachments, notes, tags). Use get_content for full text. Suitable for generating citations and references.',
+        description: 'Get the metadata of one item: fields, creators, tags, collections, attachments, and the beginning of its notes. For a note, its text. Use get_content for full text and get_annotations for complete notes.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -460,7 +501,7 @@ export class StreamableMCPServer {
             mode: {
               type: 'string',
               enum: ['minimal', 'preview', 'standard', 'complete'],
-              description: 'Processing mode: minimal (basic info), preview (key fields), standard (comprehensive), complete (all fields). Uses user default if not specified.'
+              description: 'minimal (title, creators, date), preview (also abstract, extra, tags, collections), standard (every field, notes and attachments), complete (also the item in Zotero\'s API format). Uses the user setting if not specified.'
             },
           },
           required: ['itemKey'],
@@ -469,7 +510,7 @@ export class StreamableMCPServer {
       {
         name: 'get_annotations',
         ...readOnly,
-        description: 'Get annotations and notes for specific items with color/tag filtering. REQUIRED: provide one of itemKey, annotationId, or annotationIds (use search_library first to find the itemKey; use search_annotations to search by colors/tags across the library). Returns user\'s personal highlights and comments from PDFs. Preserve exact wording when quoting.',
+        description: 'Get the user\'s notes and annotations of one item, in reading order: highlights with their comments, sticky notes, underlines and more, from PDFs, EPUBs and snapshots. REQUIRED: one of itemKey, annotationId, or annotationIds (use search_library to find the itemKey; use search_annotations to search across the library). When metadata.pagination has nextOffset, repeat with that offset. Preserve exact wording when quoting.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -477,8 +518,8 @@ export class StreamableMCPServer {
               type: 'number',
               description: 'Optional target Zotero library ID. Defaults to the user library when omitted.'
             },
-            itemKey: { type: 'string', description: 'Get all annotations for this item' },
-            annotationId: { type: 'string', description: 'Get specific annotation by ID' },
+            itemKey: { type: 'string', description: 'Key of an item, or of one attachment to get only its annotations' },
+            annotationId: { type: 'string', description: 'Get one annotation or note in full by its id' },
             annotationIds: {
               type: 'array',
               items: { type: 'string' },
@@ -490,8 +531,7 @@ export class StreamableMCPServer {
                 type: 'string',
                 enum: ['note', 'highlight', 'annotation', 'ink', 'text', 'image']
               },
-              default: ['note', 'highlight', 'annotation'],
-              description: 'Types of annotations to include'
+              description: 'Only these types: note = Zotero note, highlight, text = sticky note on a page, image = marked area, ink = drawing, annotation = underline or text box. Default: all with text, a comment or tags.'
             },
             colors: {
               type: 'array',
@@ -506,13 +546,13 @@ export class StreamableMCPServer {
             mode: {
               type: 'string',
               enum: ['standard', 'preview', 'complete', 'minimal'],
-              description: 'Content processing mode (uses user setting default if not specified)'
+              description: 'Characters per entry: minimal 500, preview 1500, standard 3000, complete all. Uses the user setting if not specified.'
             },
             maxTokens: {
               type: 'number',
-              description: 'Token budget (uses user setting default if not specified)'
+              description: 'Token budget of the response; entries beyond it follow at nextOffset. Uses the user setting if not specified.'
             },
-            limit: { type: 'number', default: 20, description: 'Maximum results' },
+            limit: { type: 'number', description: 'Maximum results (default 15 to 200, depending on the mode)' },
             offset: { type: 'number', default: 0, description: 'Pagination offset' }
           },
           description: 'Requires either itemKey, annotationId, or annotationIds parameter'
@@ -521,7 +561,7 @@ export class StreamableMCPServer {
       {
         name: 'get_content',
         ...readOnly,
-        description: 'Get full-text content from PDFs, attachments, notes, and abstracts. May contain OCR artifacts. When user asks for complete text, provide it without summarization.',
+        description: 'Read the text of PDFs, EPUBs, web snapshots, text files, notes and abstracts. Long texts come in windows: when a result has nextOffset, repeat the call with that attachmentKey and offset to continue, or pass pages to read specific PDF pages. metadata.skippedAttachments lists attachments without text and the reason. When user asks for complete text, provide it without summarization.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -534,7 +574,7 @@ export class StreamableMCPServer {
             mode: {
               type: 'string',
               enum: ['minimal', 'preview', 'standard', 'complete'],
-              description: 'Content processing mode: minimal (500 chars, fastest), preview (1.5K chars, quick scan), standard (3K chars, balanced), complete (unlimited, complete content). Uses user default if not specified.'
+              description: 'How much to return per text, from its beginning: minimal (500 chars), preview (1.5K), standard (3K), complete (everything; texts over 300K chars are continued via nextOffset). Uses user default if not specified.'
             },
             include: {
               type: 'object',
@@ -543,34 +583,28 @@ export class StreamableMCPServer {
                 attachments: { type: 'boolean', default: true, description: 'Include other attachments content' },
                 notes: { type: 'boolean', default: true, description: 'Include notes content' },
                 abstract: { type: 'boolean', default: true, description: 'Include abstract' },
-                webpage: { type: 'boolean', default: false, description: 'Include webpage snapshots (auto-enabled in standard/complete modes)' }
+                webpage: { type: 'boolean', default: false, description: 'Include the webpage snapshot when attachments is false (auto-enabled in standard/complete modes)' }
               },
               description: 'Content types to include (only applies to itemKey)'
+            },
+            pages: {
+              type: 'string',
+              description: 'Read only these PDF pages, 1-based: "5" or "3-7". Counted from the first page of the file, not from printed page numbers. Not limited by mode.'
+            },
+            offset: {
+              type: 'number',
+              description: 'Character position to start at. Pass the nextOffset of the previous response to continue reading.'
+            },
+            limit: {
+              type: 'number',
+              description: 'Maximum characters per text for this request; overrides the mode length.'
             },
             contentControl: {
               type: 'object',
               properties: {
-                preserveOriginal: { type: 'boolean', default: true, description: 'Always preserve original text structure when processing' },
-                allowExtended: { type: 'boolean', default: false, description: 'Allow retrieving more content than mode default when important' },
-                expandIfImportant: { type: 'boolean', default: false, description: 'Expand content length for high-importance content' },
-                maxContentLength: { type: 'number', description: 'Override maximum content length for this request' },
-                prioritizeCompleteness: { type: 'boolean', default: false, description: 'Prioritize complete sentences/paragraphs over strict length limits' },
-                standardExpansion: {
-                  type: 'object',
-                  properties: {
-                    enabled: { type: 'boolean', default: false, description: 'Enable standard content expansion' },
-                    trigger: { 
-                      type: 'string', 
-                      enum: ['high_importance', 'user_query', 'context_needed'],
-                      default: 'high_importance',
-                      description: 'Trigger condition for standard expansion'
-                    },
-                    maxExpansionRatio: { type: 'number', default: 2.0, minimum: 1.0, maximum: 10.0, description: 'Maximum expansion ratio (1.0 = no expansion, 2.0 = double)' }
-                  },
-                  description: 'Smart expansion configuration'
-                }
+                maxContentLength: { type: 'number', description: 'Deprecated: use limit' }
               },
-              description: 'Advanced content control parameters to override mode defaults'
+              description: 'Deprecated: use limit, offset and pages'
             },
             format: { 
               type: 'string', 
@@ -585,7 +619,7 @@ export class StreamableMCPServer {
       {
         name: 'get_collections',
         ...readOnly,
-        description: 'Get collections in the library. By default returns a flat, paginated list of top-level collections. Use recursive=true to retrieve the complete nested collection tree (all levels) in one call. Use parentCollection to scope to a specific parent\'s direct children.',
+        description: 'Get collections in the library. By default returns a flat list of top-level collections, by page: when pagination has nextOffset, repeat with that offset. Use recursive=true to retrieve the complete nested collection tree (all levels) in one call. Use parentCollection to scope to a specific parent\'s direct children.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -614,7 +648,7 @@ export class StreamableMCPServer {
       {
         name: 'search_collections',
         ...readOnly,
-        description: 'Search collections by name',
+        description: 'Search the collections of all levels by name. When pagination has nextOffset, repeat with that offset.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -622,9 +656,11 @@ export class StreamableMCPServer {
               type: 'number',
               description: 'Optional target Zotero library ID. Defaults to the user library when omitted.'
             },
-            q: { type: 'string', description: 'Collection name search query' },
-            limit: { type: 'number', description: 'Maximum results to return' },
+            q: { type: 'string', description: 'Text that the collection name contains' },
+            limit: { type: 'number', description: 'Maximum results to return (default: 100)' },
+            offset: { type: 'number', description: 'Pagination offset' },
           },
+          required: ['q'],
         },
       },
       {
@@ -646,7 +682,7 @@ export class StreamableMCPServer {
       {
         name: 'get_collection_items',
         ...readOnly,
-        description: 'Get items in a specific collection',
+        description: 'List the items of a collection with title, creators, year, publication, DOI and tags. When pagination has nextOffset, repeat with that offset.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -655,7 +691,12 @@ export class StreamableMCPServer {
               type: 'number',
               description: 'Optional target Zotero library ID. Defaults to the user library when omitted.'
             },
-            limit: { type: 'number', description: 'Maximum results to return' },
+            fields: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Return these fields instead, e.g. ["creators", "date", "abstractNote", "attachments"]'
+            },
+            limit: { type: 'number', description: 'Maximum results to return (default: 100)' },
             offset: { type: 'number', description: 'Pagination offset' },
           },
           required: ['collectionKey'],
@@ -804,7 +845,7 @@ export class StreamableMCPServer {
       {
         name: 'search_fulltext',
         ...readOnly,
-        description: 'Search within full-text content of all documents. Returns matching passages with context. Use get_content with itemKey for complete text of a result.',
+        description: 'Find a phrase in the text of attachments, notes and abstracts. Returns passages with context; PDF matches include the page, which get_content accepts as pages to read around the match. If coverage.complete is false, repeat with start=coverage.nextStart to search the rest of the library.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -826,6 +867,7 @@ export class StreamableMCPServer {
             contextLength: { type: 'number', description: 'Context length around matches (overrides mode default)' },
             maxResults: { type: 'number', description: 'Maximum results to return (overrides mode default)' },
             caseSensitive: { type: 'boolean', description: 'Case sensitive search (default: false)' },
+            start: { type: 'number', description: 'Number of library items to skip; use coverage.nextStart of the previous response' },
           },
           required: ['q'],
         },
@@ -865,16 +907,16 @@ export class StreamableMCPServer {
             },
             topK: {
               type: 'number',
-              description: 'Number of results to return (default: 10)'
+              description: 'Number of items to return (default: 10, max: 200)'
             },
             minScore: {
               type: 'number',
-              description: 'Minimum similarity score 0-1 (default: 0.3)'
+              description: 'Minimum similarity score 0-1 (default: 0.1). Useful values depend on the embedding model.'
             },
             language: {
               type: 'string',
               enum: ['zh', 'en', 'all'],
-              description: 'Filter by language (default: all)'
+              description: 'Search only Chinese (zh) or only other (en) text passages (default: all, whatever the language of the query)'
             },
             rerank: {
               type: 'boolean',
@@ -897,11 +939,11 @@ export class StreamableMCPServer {
             },
             topK: {
               type: 'number',
-              description: 'Number of similar items to return (default: 5)'
+              description: 'Number of similar items to return (default: 5, max: 200)'
             },
             minScore: {
               type: 'number',
-              description: 'Minimum similarity score 0-1 (default: 0.5)'
+              description: 'Minimum similarity score 0-1 (default: 0.3). Useful values depend on the embedding model.'
             }
           },
           required: ['itemKey']
@@ -920,7 +962,7 @@ export class StreamableMCPServer {
       {
         name: 'fulltext_database',
         ...readOnly,
-        description: 'Access the cached full-text content database (read-only). Faster than re-extracting from Zotero. Actions: list (cached items), search (find text), get (retrieve content), stats (database info).',
+        description: 'Access the cached full-text content database (read-only). Text is capped per PDF when it is indexed (50K characters by default); use get_content for the full text. Actions: list (cached items), search (find text), get (retrieve content), stats (database info).',
         inputSchema: {
           type: 'object',
           properties: {
@@ -1310,11 +1352,24 @@ export class StreamableMCPServer {
   }
 
   private async handleToolCall(request: MCPRequest): Promise<MCPResponse> {
-    const { name, arguments: args } = request.params;
+    const name = request.params?.name;
+    let args = request.params?.arguments ?? {};
     
     try {
       let result;
-      
+
+      if ('libraryID' in args && !getToolRegistry().getTool(name)) {
+        const { libraryID, ...others } = args;
+        try {
+          args = isLibraryUnspecified(libraryID)
+            ? others
+            : { ...others, libraryID: resolveLibraryID(libraryID) };
+        } catch (error) {
+          return this.createToolResult(request, { error: (error as Error).message });
+        }
+        if (args.libraryID) await openLibrary(args.libraryID);
+      }
+
       switch (name) {
         case 'get_libraries':
           result = await this.callGetLibraries(args);
@@ -1332,10 +1387,6 @@ export class StreamableMCPServer {
           break;
 
         case 'search_annotations':
-          // q is optional when colors or tags filters are provided
-          if (!args?.q && !args?.colors && !args?.tags) {
-            throw new Error('Either q (query), colors, or tags filter is required');
-          }
           result = await this.callSearchAnnotations(args);
           break;
 
@@ -1347,9 +1398,6 @@ export class StreamableMCPServer {
           break;
 
         case 'get_annotations':
-          if (!args?.itemKey && !args?.annotationId && !args?.annotationIds) {
-            throw new Error('Either itemKey, annotationId, or annotationIds is required');
-          }
           result = await this.callGetAnnotations(args);
           break;
 
@@ -1631,24 +1679,20 @@ export class StreamableMCPServer {
         }
       }
 
-      // Wrap result in MCP content format with proper text type.
-      // Keep large results compact: the HTTP layer writes the body in a
-      // single synchronous call, so avoid inflating multi-MB payloads.
-      const compactJson = JSON.stringify(result);
-      return this.createResponse(request.id ?? null, {
-        content: [
-          {
-            type: "text",
-            text: compactJson.length > 100000 ? compactJson : JSON.stringify(result, null, 2)
-          }
-        ]
-      });
+      return this.createToolResult(request, result);
 
     } catch (error) {
       ztoolkit.log(`[StreamableMCP] Tool call error for ${name}: ${error}`);
       return this.createError(request.id ?? null, -32603, 
         `Error executing ${name}: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  private createToolResult(request: MCPRequest, result: unknown): MCPResponse {
+    return this.createResponse(request.id ?? null, {
+      content: [{ type: "text", text: serializeToolResult(result) }],
+      ...(isFailedResult(result) ? { isError: true } : {})
+    });
   }
 
   private async callGetLibraries(args: any): Promise<any> {
@@ -1722,17 +1766,12 @@ export class StreamableMCPServer {
   }
 
   private async callSearchAnnotations(args: any): Promise<any> {
-    const extractor = new SmartAnnotationExtractor();
     const { q, ...options } = args;
-    const result = await extractor.searchAnnotations(q, options);
-    return result;
+    return new AnnotationService().searchAnnotations(q, options);
   }
 
   private async callGetItemDetails(args: any): Promise<any> {
     const { itemKey, mode, libraryID } = args;
-    
-    // Import the specific handler for item details
-    const { handleGetItem } = await import('./apiHandlers');
     
     // Get effective mode
     const effectiveMode = mode || MCPSettingsService.get('content.mode');
@@ -1783,40 +1822,27 @@ export class StreamableMCPServer {
   }
 
   private async callGetAnnotations(args: any): Promise<any> {
-    const extractor = new SmartAnnotationExtractor();
-    const result = await extractor.getAnnotations(args);
-    return result;
+    return new AnnotationService().getAnnotations(args);
   }
 
   private async callGetContent(args: any): Promise<any> {
-    const { itemKey, attachmentKey, include, format, mode, contentControl, libraryID } = args;
+    const { itemKey, attachmentKey, include, format, mode, contentControl, offset, limit, pages, libraryID } = args;
     const extractor = new UnifiedContentExtractor();
-    
-    try {
-      let result;
-      
-      if (itemKey) {
-        // Get content from item with unified mode control and content control parameters
-        result = await extractor.getItemContent(itemKey, include || {}, mode, contentControl, libraryID);
-      } else if (attachmentKey) {
-        // Get content from specific attachment with unified mode control and content control parameters
-        result = await extractor.getAttachmentContent(attachmentKey, mode, contentControl, libraryID);
-      } else {
-        throw new Error('Either itemKey or attachmentKey must be provided');
-      }
-      
-      // Apply format conversion if requested
-      if (format === 'text' && itemKey) {
-        return extractor.convertToText(result);
-      } else if (format === 'text' && attachmentKey) {
-        return result.content || '';
-      }
-      
-      return result;
-    } catch (error) {
-      ztoolkit.log(`[StreamableMCP] Error in callGetContent: ${error}`, 'error');
-      throw error;
-    }
+    // Some clients send numbers as strings; NaN is rejected by the extractor.
+    const toNumber = (value: unknown) =>
+      value === undefined || value === null || value === '' ? undefined : Number(value);
+    const request = {
+      include,
+      mode,
+      offset: toNumber(offset),
+      limit: toNumber(limit) ?? toNumber(contentControl?.maxContentLength),
+      pages: pages ?? undefined,
+      libraryID,
+    };
+    const result = itemKey
+      ? await extractor.getItemContent(itemKey, request)
+      : await extractor.getAttachmentContent(attachmentKey, request);
+    return format === 'text' ? extractor.convertToText(result) : result;
   }
 
   private async callGetCollections(args: any): Promise<any> {
@@ -1840,18 +1866,7 @@ export class StreamableMCPServer {
     }
     
     const response = await handleGetCollections(collectionParams);
-    let result = response.body ? JSON.parse(response.body) : response;
-    
-    // Add mode information to metadata
-    if (result && typeof result === 'object') {
-      result.metadata = {
-        ...result.metadata,
-        mode: effectiveMode,
-        appliedModeConfig: modeConfig
-      };
-    }
-    
-    return result;
+    return response.body ? JSON.parse(response.body) : response;
   }
 
   private async callSearchCollections(args: any): Promise<any> {
@@ -2076,12 +2091,10 @@ export class StreamableMCPServer {
       const semanticService = getSemanticSearchService();
       await semanticService.initialize();
 
-      const { results, rerank } = await semanticService.searchWithInfo(args.query, {
-        topK: args.topK,
-        minScore: args.minScore,
-        language: args.language,
-        rerank: args.rerank
-      });
+      const { results, rerank } = await semanticService.searchWithInfo(
+        args.query,
+        parseSemanticSearchArguments(args)
+      );
 
       const response = {
         mode: 'semantic',
@@ -2092,9 +2105,9 @@ export class StreamableMCPServer {
           searchMode: 'semantic',
           resultCount: results.length,
           ...(rerank && { rerank }),
-          fallbackMode: semanticService.getIndexProgress().status === 'idle'
-            ? (await semanticService.getStats()).serviceStatus.fallbackMode
-            : false
+          ...(results.length === 0 && await semanticService.isIndexEmpty()
+            ? { message: 'The semantic index is empty. Build it in Zotero under Settings > Zotero MCP Plugin, or use search_fulltext.' }
+            : {})
         }
       };
 
@@ -2110,10 +2123,8 @@ export class StreamableMCPServer {
       const semanticService = getSemanticSearchService();
       await semanticService.initialize();
 
-      const results = await semanticService.findSimilar(args.itemKey, {
-        topK: args.topK,
-        minScore: args.minScore
-      });
+      const { topK, minScore } = parseSemanticSearchArguments(args);
+      const results = await semanticService.findSimilar(args.itemKey, { topK, minScore });
 
       const response = {
         mode: 'similar',
@@ -2185,7 +2196,8 @@ export class StreamableMCPServer {
       const vectorStore = getVectorStore();
       await vectorStore.initialize();
 
-      const { action, query, itemKeys, limit = 20, caseSensitive = false } = args;
+      const { action, query, itemKeys, caseSensitive = false } = args;
+      const limit = parseCount(args.limit, 'limit') ?? 20;
 
       switch (action) {
         case 'list': {
@@ -2209,17 +2221,18 @@ export class StreamableMCPServer {
             throw new Error('query is required for search action');
           }
 
-          const searchResults = await vectorStore.searchCachedContent(query, { limit, caseSensitive });
+          const { total, results } = await vectorStore.searchCachedContent(query, { limit, caseSensitive });
 
           return {
             action: 'search',
             query,
-            data: searchResults,
+            data: results,
             metadata: {
               extractedAt: new Date().toISOString(),
-              resultCount: searchResults.length,
+              resultCount: results.length,
+              totalMatches: total,
               caseSensitive,
-              message: `Found ${searchResults.length} items matching "${query}"`
+              message: `Found ${total} items matching "${query}"${total > results.length ? `, returning the ${results.length} with the most matches` : ''}`
             }
           };
         }
@@ -2294,88 +2307,17 @@ export class StreamableMCPServer {
   }
 
   /**
-   * Convert Markdown content to HTML suitable for Zotero notes.
-   * Auto-detects if content is already HTML and skips conversion.
-   */
-  private markdownToNoteHtml(markdown: string): string {
-    if (!markdown || typeof markdown !== 'string') return '';
-
-    // Detect if content is already HTML
-    const trimmed = markdown.trim();
-    if (trimmed.startsWith('<') && /<\/.+>/.test(trimmed)) {
-      return markdown;
-    }
-
-    let html = markdown;
-
-    // Escape HTML entities
-    html = html.replace(/&/g, '&amp;')
-               .replace(/</g, '&lt;')
-               .replace(/>/g, '&gt;');
-
-    // Headings (process longest first)
-    html = html.replace(/^######\s+(.+)$/gm, '<h6>$1</h6>');
-    html = html.replace(/^#####\s+(.+)$/gm, '<h5>$1</h5>');
-    html = html.replace(/^####\s+(.+)$/gm, '<h4>$1</h4>');
-    html = html.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>');
-    html = html.replace(/^##\s+(.+)$/gm, '<h2>$1</h2>');
-    html = html.replace(/^#\s+(.+)$/gm, '<h1>$1</h1>');
-
-    // Bold + italic, bold, italic
-    html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
-    html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
-
-    // Inline code
-    html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
-
-    // Links
-    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
-
-    // Horizontal rules
-    html = html.replace(/^---+$/gm, '<hr/>');
-
-    // Unordered lists (block)
-    html = html.replace(/(?:^[-*+]\s+.+$\n?)+/gm, (match) => {
-      const items = match.trim().split('\n').map((line: string) => {
-        const content = line.replace(/^[-*+]\s+/, '');
-        return `<li>${content}</li>`;
-      }).join('');
-      return `<ul>${items}</ul>\n`;
-    });
-
-    // Ordered lists (block)
-    html = html.replace(/(?:^\d+\.\s+.+$\n?)+/gm, (match) => {
-      const items = match.trim().split('\n').map((line: string) => {
-        const content = line.replace(/^\d+\.\s+/, '');
-        return `<li>${content}</li>`;
-      }).join('');
-      return `<ol>${items}</ol>\n`;
-    });
-
-    // Paragraphs: split by double newline, wrap plain text blocks in <p>
-    const blocks = html.split(/\n\n+/);
-    html = blocks.map((block: string) => {
-      block = block.trim();
-      if (!block) return '';
-      if (/^<(h[1-6]|ul|ol|li|blockquote|hr|div|p|pre|table)/i.test(block)) {
-        return block;
-      }
-      block = block.replace(/\n/g, '<br/>');
-      return `<p>${block}</p>`;
-    }).filter(Boolean).join('\n');
-
-    return html;
-  }
-
-  /**
    * Handle write_note tool calls: create, update, append notes
    */
   private async callWriteNote(args: any): Promise<any> {
-    const { action, parentKey, noteKey, content, tags, libraryID = Zotero.Libraries.userLibraryID } = args;
+    const { action, parentKey, noteKey, content, libraryID = Zotero.Libraries.userLibraryID } = args;
 
     try {
-      const htmlContent = this.markdownToNoteHtml(content);
+      if (typeof content !== 'string') {
+        throw new Error('content must be a string');
+      }
+      const tags = normalizeTags(args.tags);
+      const htmlContent = markdownToNoteHtml(content);
 
       switch (action) {
         case 'create': {
@@ -2400,11 +2342,7 @@ export class StreamableMCPServer {
 
           note.setNote(htmlContent);
 
-          if (tags && Array.isArray(tags)) {
-            for (const tag of tags) {
-              note.addTag(tag, 0);
-            }
-          }
+          for (const tag of tags ?? []) note.addTag(tag, 0);
 
           const notifierQueue = createNotifierQueue();
           await note.saveTx(notifierSaveOptions(notifierQueue));
@@ -2447,16 +2385,12 @@ export class StreamableMCPServer {
             throw new Error(`Item ${noteKey} is not a note`);
           }
 
-          existingNote.setNote(htmlContent);
-
-          if (tags && Array.isArray(tags)) {
-            for (const tag of tags) {
-              existingNote.addTag(tag, 0);
-            }
-          }
-
           const notifierQueue = createNotifierQueue();
-          await existingNote.saveTx(notifierSaveOptions(notifierQueue));
+          await revertOnError(existingNote, async () => {
+            existingNote.setNote(htmlContent);
+            for (const tag of tags ?? []) existingNote.addTag(tag, 0);
+            await existingNote.saveTx(notifierSaveOptions(notifierQueue));
+          });
           const notification = await commitNotifierQueue(notifierQueue, `update note ${noteKey}`);
 
           ztoolkit.log(`[StreamableMCP] Updated note ${noteKey}`);
@@ -2495,17 +2429,14 @@ export class StreamableMCPServer {
           }
 
           const currentHtml = existingNote.getNote() || '';
-          const appendedHtml = currentHtml + htmlContent;
-          existingNote.setNote(appendedHtml);
-
-          if (tags && Array.isArray(tags)) {
-            for (const tag of tags) {
-              existingNote.addTag(tag, 0);
-            }
-          }
+          const appendedHtml = appendToNoteHtml(currentHtml, htmlContent);
 
           const notifierQueue = createNotifierQueue();
-          await existingNote.saveTx(notifierSaveOptions(notifierQueue));
+          await revertOnError(existingNote, async () => {
+            existingNote.setNote(appendedHtml);
+            for (const tag of tags ?? []) existingNote.addTag(tag, 0);
+            await existingNote.saveTx(notifierSaveOptions(notifierQueue));
+          });
           const notification = await commitNotifierQueue(notifierQueue, `append note ${noteKey}`);
 
           ztoolkit.log(`[StreamableMCP] Appended to note ${noteKey}`);
@@ -2545,9 +2476,13 @@ export class StreamableMCPServer {
    * Handle write_tag tool calls: add, remove, set tags on items
    */
   private async callWriteTag(args: any): Promise<any> {
-    const { action, itemKey, tags, libraryID = Zotero.Libraries.userLibraryID } = args;
+    const { action, itemKey, libraryID = Zotero.Libraries.userLibraryID } = args;
 
     try {
+      const tags = normalizeTags(args.tags) ?? [];
+      if (tags.length === 0 && action !== 'set') {
+        throw new Error('tags must contain at least one tag');
+      }
       const item = await Zotero.Items.getByLibraryAndKeyAsync(
         libraryID, itemKey
       );
@@ -2557,39 +2492,40 @@ export class StreamableMCPServer {
 
       const beforeTags = item.getTags().map((t: any) => t.tag);
 
-      switch (action) {
-        case 'add': {
-          for (const tag of tags) {
-            item.addTag(tag, 0);
-          }
-          break;
-        }
-
-        case 'remove': {
-          for (const tag of tags) {
-            item.removeTag(tag);
-          }
-          break;
-        }
-
-        case 'set': {
-          // Remove all existing tags
-          for (const existing of beforeTags) {
-            item.removeTag(existing);
-          }
-          // Add new tags
-          for (const tag of tags) {
-            item.addTag(tag, 0);
-          }
-          break;
-        }
-
-        default:
-          throw new Error(`Unknown action: ${action}. Use add, remove, or set.`);
-      }
-
       const notifierQueue = createNotifierQueue();
-      await item.saveTx(notifierSaveOptions(notifierQueue));
+      await revertOnError(item, async () => {
+        switch (action) {
+          case 'add': {
+            for (const tag of tags) {
+              item.addTag(tag, 0);
+            }
+            break;
+          }
+
+          case 'remove': {
+            for (const tag of tags) {
+              item.removeTag(tag);
+            }
+            break;
+          }
+
+          case 'set': {
+            // Remove all existing tags
+            for (const existing of beforeTags) {
+              item.removeTag(existing);
+            }
+            // Add new tags
+            for (const tag of tags) {
+              item.addTag(tag, 0);
+            }
+            break;
+          }
+
+          default:
+            throw new Error(`Unknown action: ${action}. Use add, remove, or set.`);
+        }
+        await item.saveTx(notifierSaveOptions(notifierQueue));
+      });
       const notification = await commitNotifierQueue(notifierQueue, `write tags on ${itemKey}`);
 
       const afterTags = item.getTags().map((t: any) => t.tag);
@@ -2620,11 +2556,20 @@ export class StreamableMCPServer {
     }
   }
 
+  /** Creator types usable for an item type, and its default one. */
+  private getCreatorTypes(itemTypeID: number): [string[], string] {
+    const types: any[] = (Zotero.CreatorTypes as any).getTypesForItemType(itemTypeID);
+    return [
+      types.map((type) => type.name),
+      String(Zotero.CreatorTypes.getName((Zotero.CreatorTypes as any).getPrimaryIDForType(itemTypeID))),
+    ];
+  }
+
   /**
    * Handle write_metadata tool calls: update fields and creators on items
    */
   private async callWriteMetadata(args: any): Promise<any> {
-    const { itemKey, fields, creators } = args;
+    const { itemKey } = args;
     const libraryID = args.libraryID === 0 || args.libraryID === undefined || args.libraryID === null
       ? Zotero.Libraries.userLibraryID
       : args.libraryID;
@@ -2640,52 +2585,37 @@ export class StreamableMCPServer {
         throw new Error(`Item ${itemKey} is not a regular item (it is a ${item.itemType}). Use write_note for notes.`);
       }
 
-      const updatedFields: Record<string, { before: string; after: string }> = {};
-      let creatorsUpdated = false;
-      let beforeCreators: any[] = [];
-      let afterCreators: any[] = [];
+      const fields = normalizeFields(args.fields);
+      const creators = normalizeCreators(args.creators, ...this.getCreatorTypes(item.itemTypeID));
+      const describeCreators = () => item.getCreators().map((c: any) => ({
+        creatorType: Zotero.CreatorTypes.getName(c.creatorTypeID),
+        firstName: c.firstName,
+        lastName: c.lastName
+      }));
 
-      // Update fields
-      if (fields && typeof fields === 'object') {
-        for (const [fieldName, value] of Object.entries(fields)) {
+      const updatedFields: Record<string, { before: string; after: string }> = {};
+      const creatorsUpdated = creators !== undefined;
+      const beforeCreators = creatorsUpdated ? describeCreators() : [];
+
+      const notifierQueue = createNotifierQueue();
+      await revertOnError(item, async () => {
+        for (const [fieldName, value] of Object.entries(fields ?? {})) {
           try {
             const before = String(item.getField(fieldName) || '');
-            item.setField(fieldName, String(value));
-            updatedFields[fieldName] = { before, after: String(value) };
+            item.setField(fieldName, value === null ? '' : String(value));
+            updatedFields[fieldName] = { before, after: '' };
           } catch (fieldError) {
             throw new Error(`Failed to set field "${fieldName}": ${fieldError}`);
           }
         }
+        if (creators) item.setCreators(creators as any);
+        await item.saveTx(notifierSaveOptions(notifierQueue));
+      });
+      // Report what was stored; Zotero normalises some values, such as ISBNs
+      for (const fieldName of Object.keys(updatedFields)) {
+        updatedFields[fieldName].after = String(item.getField(fieldName) || '');
       }
-
-      // Update creators
-      if (creators && Array.isArray(creators)) {
-        beforeCreators = item.getCreators().map((c: any) => ({
-          creatorType: Zotero.CreatorTypes.getName(c.creatorTypeID),
-          firstName: c.firstName,
-          lastName: c.lastName
-        }));
-
-        item.setCreators(creators.map((c: any) => {
-          const creatorData: any = {
-            creatorType: c.creatorType || 'author'
-          };
-          if (c.name) {
-            // Organization / single-field name
-            creatorData.name = c.name;
-          } else {
-            creatorData.firstName = c.firstName || '';
-            creatorData.lastName = c.lastName || '';
-          }
-          return creatorData;
-        }));
-
-        creatorsUpdated = true;
-        afterCreators = creators;
-      }
-
-      const notifierQueue = createNotifierQueue();
-      await item.saveTx(notifierSaveOptions(notifierQueue));
+      const afterCreators = creatorsUpdated ? describeCreators() : [];
       const notification = await commitNotifierQueue(notifierQueue, `update metadata on ${itemKey}`);
 
       ztoolkit.log(`[StreamableMCP] Updated metadata on ${itemKey}: fields=[${Object.keys(updatedFields).join(', ')}], creators=${creatorsUpdated}`);
@@ -2717,9 +2647,10 @@ export class StreamableMCPServer {
    * Handle write_item tool calls: create items, reparent attachments, and import files
    */
   private async callWriteItem(args: any): Promise<any> {
-    const { action, itemType, fields, creators, tags, attachmentKeys, parentKey, filePath, parentItemKey, title, linkMode, libraryID = Zotero.Libraries.userLibraryID } = args;
+    const { action, itemType, parentKey, parentItemKey, title, linkMode, libraryID = Zotero.Libraries.userLibraryID } = args;
 
     try {
+      const attachmentKeys = this.coerceStringArray(args.attachmentKeys);
       switch (action) {
         case 'create': {
           if (!itemType) {
@@ -2730,40 +2661,24 @@ export class StreamableMCPServer {
           const item = new Zotero.Item(itemType);
           item.libraryID = libraryID;
 
-          // Set fields
-          if (fields && typeof fields === 'object') {
-            for (const [fieldName, value] of Object.entries(fields)) {
-              try {
-                item.setField(fieldName, String(value));
-              } catch (fieldError) {
-                throw new Error(`Failed to set field "${fieldName}": ${fieldError}`);
-              }
+          // Checked before anything is saved
+          const fields = normalizeFields(args.fields);
+          const creators = normalizeCreators(args.creators, ...this.getCreatorTypes(item.itemTypeID));
+          const tags = normalizeTags(args.tags);
+          for (const [fieldName, value] of Object.entries(fields ?? {})) {
+            if (value === null || value === undefined) continue;
+            try {
+              item.setField(fieldName, String(value));
+            } catch (fieldError) {
+              throw new Error(`Failed to set field "${fieldName}": ${fieldError}`);
             }
           }
-
-          // Set creators
-          if (creators && Array.isArray(creators)) {
-            item.setCreators(creators.map((c: any) => {
-              const creatorData: any = { creatorType: c.creatorType || 'author' };
-              if (c.name) {
-                creatorData.name = c.name;
-              } else {
-                creatorData.firstName = c.firstName || '';
-                creatorData.lastName = c.lastName || '';
-              }
-              return creatorData;
-            }));
-          }
-
-          // Add tags
-          if (tags && Array.isArray(tags)) {
-            for (const tag of tags) {
-              item.addTag(tag, 0);
-            }
-          }
+          if (creators) item.setCreators(creators as any);
+          for (const tag of tags ?? []) item.addTag(tag, 0);
 
           const notifierQueue = createNotifierQueue();
           const reparentedAttachments: string[] = [];
+          const attachmentErrors: Array<{ key: string; error: string }> = [];
           let writeFailed = false;
           let writeError: unknown;
 
@@ -2772,23 +2687,27 @@ export class StreamableMCPServer {
             ztoolkit.log(`[StreamableMCP] Created item ${item.key} (type: ${itemType})`);
 
             // Re-parent attachments if provided
-            if (attachmentKeys && Array.isArray(attachmentKeys)) {
-              for (const attKey of attachmentKeys) {
+            for (const attKey of attachmentKeys ?? []) {
+              // The item exists by now, so a bad key is reported, not thrown
+              try {
                 const attachment = await Zotero.Items.getByLibraryAndKeyAsync(
                   libraryID, attKey
                 );
                 if (!attachment) {
-                  ztoolkit.log(`[StreamableMCP] Attachment not found in library ${libraryID}: ${attKey}`, 'warn');
-                  continue;
+                  throw new Error(`Not found in library ${libraryID}`);
                 }
                 if (!attachment.isAttachment()) {
-                  ztoolkit.log(`[StreamableMCP] Item ${attKey} is not an attachment (type: ${attachment.itemType}), skipping`, 'warn');
-                  continue;
+                  throw new Error(`Not an attachment (type: ${attachment.itemType})`);
                 }
-                attachment.parentKey = item.key;
-                await attachment.saveTx(notifierSaveOptions(notifierQueue));
+                await revertOnError(attachment, async () => {
+                  attachment.parentKey = item.key;
+                  await attachment.saveTx(notifierSaveOptions(notifierQueue));
+                });
                 reparentedAttachments.push(attKey);
                 ztoolkit.log(`[StreamableMCP] Re-parented attachment ${attKey} under ${item.key}`);
+              } catch (attError) {
+                attachmentErrors.push({ key: attKey, error: attError instanceof Error ? attError.message : String(attError) });
+                ztoolkit.log(`[StreamableMCP] Could not attach ${attKey}: ${attError}`, 'warn');
               }
             }
           } catch (error) {
@@ -2805,22 +2724,23 @@ export class StreamableMCPServer {
             data: {
               itemKey: item.key,
               itemType,
-              title: fields?.title || '',
+              title: item.getField('title') || '',
               creatorsCount: creators?.length || 0,
               tagsCount: tags?.length || 0,
               reparentedAttachments,
+              ...(attachmentErrors.length > 0 ? { attachmentErrors } : {}),
               dateCreated: item.dateAdded
             },
             metadata: {
               extractedAt: new Date().toISOString(),
               notificationStatus: notification.status,
-              message: `Item created (key: ${item.key}, type: ${itemType})${reparentedAttachments.length > 0 ? `, ${reparentedAttachments.length} attachment(s) attached` : ''}`
+              message: `Item created (key: ${item.key}, type: ${itemType})${reparentedAttachments.length > 0 ? `, ${reparentedAttachments.length} attachment(s) attached` : ''}${attachmentErrors.length > 0 ? `, ${attachmentErrors.length} attachment(s) could not be attached, see attachmentErrors` : ''}`
             }
           };
         }
 
         case 'reparent': {
-          if (!attachmentKeys || !Array.isArray(attachmentKeys) || attachmentKeys.length === 0) {
+          if (!attachmentKeys || attachmentKeys.length === 0) {
             throw new Error('attachmentKeys is required for reparent action');
           }
           if (!parentKey) {
@@ -2853,8 +2773,10 @@ export class StreamableMCPServer {
                 results.push({ key: attKey, success: false, error: `Not an attachment or note (type: ${attachment.itemType})` });
                 continue;
               }
-              attachment.parentKey = parentKey;
-              await attachment.saveTx(notifierSaveOptions(notifierQueue));
+              await revertOnError(attachment, async () => {
+                attachment.parentKey = parentKey;
+                await attachment.saveTx(notifierSaveOptions(notifierQueue));
+              });
               results.push({ key: attKey, success: true });
               ztoolkit.log(`[StreamableMCP] Re-parented ${attKey} under ${parentKey}`);
             } catch (attError) {
@@ -2883,14 +2805,21 @@ export class StreamableMCPServer {
         }
 
         case 'import': {
-          if (!filePath || typeof filePath !== 'string') {
+          if (!args.filePath || typeof args.filePath !== 'string') {
             throw new Error('filePath is required for import action (absolute path to the file)');
           }
+          const filePath = toNativePath(args.filePath, Zotero.isWin);
           const importParentKey = parentItemKey || parentKey;
           if (!importParentKey) {
             throw new Error('parentItemKey is required for import action');
           }
-          if (!(await IOUtils.exists(filePath))) {
+          let fileFound: boolean;
+          try {
+            fileFound = await IOUtils.exists(filePath);
+          } catch {
+            throw new Error(`Not an absolute file path: ${filePath}`);
+          }
+          if (!fileFound) {
             throw new Error(`File not found: ${filePath}`);
           }
 
@@ -3075,7 +3004,8 @@ export class StreamableMCPServer {
           job.results.push({ input, status: 'error', error: String(error) });
         }
         job.done++;
-        if (opts.delayMs > 0 && job.done < job.total) {
+        // Only lookups need to be spaced out; a dry run sends nothing
+        if (opts.delayMs > 0 && !opts.dryRun && job.done < job.total) {
           await new Promise(resolve => setTimeout(resolve, opts.delayMs));
         }
       }
@@ -3234,14 +3164,21 @@ export class StreamableMCPServer {
    * repeated calls do not pile up duplicates.
    */
   private async findItemByIdentifier(libraryID: number, identifier: any): Promise<any> {
+    if (identifier.ISBN) {
+      const match = await this.findItemByIsbn(libraryID, identifier.ISBN);
+      if (match) return match;
+    }
     const conditions: Array<[string, string, string]> = [];
     if (identifier.DOI) conditions.push(['DOI', 'is', identifier.DOI]);
-    if (identifier.ISBN) conditions.push(['ISBN', 'is', identifier.ISBN]);
     if (identifier.arXiv) {
       conditions.push(['extra', 'contains', `arXiv:${identifier.arXiv}`]);
       conditions.push(['url', 'contains', `arxiv.org/abs/${identifier.arXiv}`]);
     }
     if (identifier.PMID && !Array.isArray(identifier.PMID)) {
+      // A field of its own since Zotero 11, a line in Extra before
+      if (Zotero.ItemFields.getID('PMID')) {
+        conditions.push(['PMID', 'is', String(identifier.PMID)]);
+      }
       conditions.push(['extra', 'contains', `PMID: ${identifier.PMID}`]);
     }
     if (identifier.adsBibcode) conditions.push(['extra', 'contains', identifier.adsBibcode]);
@@ -3261,6 +3198,26 @@ export class StreamableMCPServer {
         }
       } catch (error) {
         ztoolkit.log(`[StreamableMCP] add_by_identifier duplicate check failed on ${field}: ${error}`, 'warn');
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Zotero stores ISBNs with hyphens, sometimes several per item and in the
+   * 10-digit form, so a search for the bare number does not find them.
+   */
+  private async findItemByIsbn(libraryID: number, isbn: string): Promise<any> {
+    const rows = await Zotero.DB.queryAsync(
+      `SELECT itemID, value FROM itemData JOIN itemDataValues USING (valueID)
+       JOIN items USING (itemID)
+       WHERE fieldID=? AND libraryID=? AND itemID NOT IN (SELECT itemID FROM deletedItems)`,
+      [Zotero.ItemFields.getID('ISBN') as number, libraryID],
+    );
+    const toIsbn13 = (value: string) => (Zotero.Utilities as any).toISBN13(value);
+    for (const row of (rows ?? []) as any[]) {
+      if (isbnFieldContains(String(row.value), isbn, toIsbn13)) {
+        return Zotero.Items.getAsync(row.itemID);
       }
     }
     return null;
@@ -3308,8 +3265,10 @@ export class StreamableMCPServer {
         itemTypes[row.item.itemType] = (itemTypes[row.item.itemType] || 0) + 1;
       }
     }
+    const failed = counts.error || 0;
+    const allFailed = job.state === 'done' && failed > 0 && failed === job.total;
     return {
-      success: job.state !== 'error',
+      success: job.state !== 'error' && !allFailed,
       data: {
         jobID: job.id,
         state: job.state,
@@ -3326,7 +3285,7 @@ export class StreamableMCPServer {
         finishedAt: job.finishedAt,
         message: job.state === 'running'
           ? `Import in progress: ${job.done}/${job.total}. Poll again with jobID ${job.id}.`
-          : `Import ${job.state}: ${job.done}/${job.total} processed.`
+          : `Import ${job.state}: ${job.done}/${job.total} processed (${Object.entries(counts).map(([status, count]) => `${count} ${status}`).join(', ')}).`
       }
     };
   }
@@ -3339,157 +3298,6 @@ export class StreamableMCPServer {
     for (const job of finished.slice(0, finished.length - 20)) {
       StreamableMCPServer.identifierJobs.delete(job.id);
     }
-  }
-
-  /**
-   * Format tool result for MCP response with intelligent content type detection
-   */
-  private formatToolResult(result: any, toolName: string, args: any): any {
-    // Check if client explicitly requested text format
-    const requestedTextFormat = args?.format === 'text';
-    
-    // If result is already a string (text format), wrap it in MCP content format
-    if (typeof result === 'string') {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: result,
-          },
-        ],
-        isError: false,
-      };
-    }
-    
-    // For structured data, provide both JSON and formatted options
-    if (typeof result === 'object' && result !== null) {
-      // If explicitly requested text format, convert to readable text
-      if (requestedTextFormat) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: this.formatObjectAsText(result, toolName),
-            },
-          ],
-          isError: false,
-        };
-      }
-      
-      // Default: provide structured JSON with formatted preview
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify(result, null, 2),
-          },
-        ],
-        isError: false,
-        // Include raw structured data for programmatic access
-        _structuredData: result,
-        _contentType: 'application/json'
-      };
-    }
-    
-    // Fallback for other types
-    return {
-      content: [
-        {
-          type: 'text',
-          text: String(result),
-        },
-      ],
-      isError: false,
-    };
-  }
-
-  /**
-   * Format object as human-readable text based on tool type
-   */
-  private formatObjectAsText(obj: any, toolName: string): string {
-    switch (toolName) {
-      case 'get_content':
-        return this.formatContentAsText(obj);
-      case 'search_library':
-        return this.formatSearchResultsAsText(obj);
-      case 'get_annotations':
-        return this.formatAnnotationsAsText(obj);
-      default:
-        return JSON.stringify(obj, null, 2);
-    }
-  }
-
-  private formatContentAsText(contentResult: any): string {
-    const parts = [];
-    
-    if (contentResult.title) {
-      parts.push(`TITLE: ${contentResult.title}\n`);
-    }
-    
-    if (contentResult.content) {
-      if (contentResult.content.abstract) {
-        parts.push(`ABSTRACT:\n${contentResult.content.abstract.content}\n`);
-      }
-      
-      if (contentResult.content.attachments) {
-        for (const att of contentResult.content.attachments) {
-          parts.push(`ATTACHMENT (${att.filename || att.type}):\n${att.content}\n`);
-        }
-      }
-      
-      if (contentResult.content.notes) {
-        for (const note of contentResult.content.notes) {
-          parts.push(`NOTE (${note.title}):\n${note.content}\n`);
-        }
-      }
-    }
-    
-    return parts.join('\n---\n\n');
-  }
-
-  private formatSearchResultsAsText(searchResult: any): string {
-    if (!searchResult.results || !Array.isArray(searchResult.results)) {
-      return JSON.stringify(searchResult, null, 2);
-    }
-    
-    const parts = [`SEARCH RESULTS (${searchResult.results.length} items):\n`];
-    
-    searchResult.results.forEach((item: any, index: number) => {
-      parts.push(`${index + 1}. ${item.title || 'Untitled'}`);
-      if (item.creators && item.creators.length > 0) {
-        parts.push(`   Authors: ${item.creators.map((c: any) => c.name || `${c.firstName} ${c.lastName}`).join(', ')}`);
-      }
-      if (item.date) {
-        parts.push(`   Date: ${item.date}`);
-      }
-      if (item.itemKey) {
-        parts.push(`   Key: ${item.itemKey}`);
-      }
-      parts.push('');
-    });
-    
-    return parts.join('\n');
-  }
-
-  private formatAnnotationsAsText(annotationResult: any): string {
-    if (!annotationResult.data || !Array.isArray(annotationResult.data)) {
-      return JSON.stringify(annotationResult, null, 2);
-    }
-    
-    const parts = [`ANNOTATIONS (${annotationResult.data.length} items):\n`];
-    
-    annotationResult.data.forEach((ann: any, index: number) => {
-      parts.push(`${index + 1}. [${ann.type.toUpperCase()}] ${ann.content}`);
-      if (ann.page) {
-        parts.push(`   Page: ${ann.page}`);
-      }
-      if (ann.dateModified) {
-        parts.push(`   Modified: ${ann.dateModified}`);
-      }
-      parts.push('');
-    });
-    
-    return parts.join('\n');
   }
 
   private createResponse(id: string | number | null, result: any): MCPResponse {
@@ -3513,13 +3321,30 @@ export class StreamableMCPServer {
   }
 
   /**
+   * The tools a client gets from tools/list, for the documentation endpoint
+   */
+  describeTools(): { name: string; description: string; parameters: Record<string, any> }[] {
+    return this.getRuntimeTools().map(({ name, description, inputSchema }: any) => ({
+      name,
+      description,
+      parameters: Object.fromEntries(
+        Object.entries<any>(inputSchema?.properties ?? {}).map(([key, schema]) => [
+          key,
+          { ...schema, required: inputSchema.required?.includes(key) ?? false },
+        ]),
+      ),
+    }));
+  }
+
+  /**
    * Get server status and capabilities
    */
   getStatus() {
     return {
       isInitialized: this.isInitialized,
       serverInfo: this.serverInfo,
-      protocolVersion: '2024-11-05',
+      protocolVersion: PROTOCOL_VERSIONS[0],
+      supportedProtocolVersions: PROTOCOL_VERSIONS,
       supportedMethods: [
         'initialize',
         'initialized', 

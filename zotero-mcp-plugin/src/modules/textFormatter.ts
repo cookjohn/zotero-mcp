@@ -3,7 +3,52 @@
  * Handles conversion from HTML to well-formatted plain text while preserving structure
  */
 
+import { normalizePdfText } from "./pdfTextNormalizer";
+
 declare let ztoolkit: ZToolkit;
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  ensp: " ",
+  emsp: " ",
+  thinsp: " ",
+  ndash: "–",
+  mdash: "—",
+  hellip: "…",
+  middot: "·",
+  bull: "•",
+  lsquo: "‘",
+  rsquo: "’",
+  ldquo: "“",
+  rdquo: "”",
+  laquo: "«",
+  raquo: "»",
+  times: "×",
+  minus: "−",
+  plusmn: "±",
+  deg: "°",
+  micro: "µ",
+  copy: "©",
+  reg: "®",
+  trade: "™",
+};
+
+/** Decode in one pass so that "&amp;lt;" becomes "&lt;" and not "<". */
+function decodeEntities(text: string): string {
+  return text.replace(
+    /&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]+));/gi,
+    (match, hex, dec, name) => {
+      if (name) return NAMED_ENTITIES[name.toLowerCase()] ?? match;
+      const code = parseInt(hex ?? dec, hex ? 16 : 10);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    },
+  );
+}
 
 export interface FormattingOptions {
   preserveParagraphs?: boolean;
@@ -53,8 +98,9 @@ export class TextFormatter {
         text = this.htmlToPlainText(text, opts);
       }
 
-      // Final cleanup and formatting
-      text = this.cleanupWhitespace(text);
+      // Final cleanup and formatting. Tags are gone at this point, so decoded
+      // angle brackets can no longer be mistaken for markup.
+      text = this.cleanupWhitespace(decodeEntities(text));
       
       if (opts.maxLineLength && opts.maxLineLength > 0) {
         text = this.wrapLines(text, opts.maxLineLength);
@@ -140,7 +186,7 @@ export class TextFormatter {
       text = text.replace(/<h([1-6])[^>]*>(.*?)<\/h[1-6]>/gi, (match, level, content) => {
         const cleanContent = this.stripTags(content).trim();
         const indent = '='.repeat(Math.max(1, 7 - parseInt(level)));
-        return `\n\n${indent} ${cleanContent.toUpperCase()} ${indent}\n\n`;
+        return `\n\n${indent} ${cleanContent} ${indent}\n\n`;
       });
     }
 
@@ -215,8 +261,8 @@ export class TextFormatter {
       .replace(/[ \t]{3,}/g, '  ') // Normalize multiple spaces to max 2
       
       // Clean up around punctuation
-      .replace(/\s+([,.!?;:])/g, '$1')
-      .replace(/([,.!?;:])\s{2,}/g, '$1 ')
+      .replace(/[ \t]+([,.!?;:])/g, '$1')
+      .replace(/([,.!?;:])[ \t]{2,}/g, '$1 ')
       
       .trim();
   }
@@ -257,65 +303,15 @@ export class TextFormatter {
   }
 
   /**
-   * Format raw PDF text by fixing common PDF extraction issues
+   * Clean up raw PDF text. Use normalizePdfText() directly when page offsets
+   * are needed.
    */
   static formatPDFText(rawText: string): string {
     if (!rawText || typeof rawText !== 'string') {
       return '';
     }
 
-    try {
-      let text = rawText;
-
-      // Fix line breaks that split words
-      text = text.replace(/(\w)-\n(\w)/g, '$1$2'); // hyphenated words across lines
-      text = text.replace(/(\w)\n(\w)/g, '$1 $2'); // words broken across lines
-
-      // Normalize spaces and tabs
-      text = text.replace(/\t/g, ' '); // tabs to spaces
-      text = text.replace(/ {3,}/g, '  '); // multiple spaces to double space
-      
-      // Fix paragraph detection
-      // Single newlines become spaces, double newlines become paragraph breaks
-      text = text.replace(/\n\n+/g, '¶¶'); // temporarily mark real paragraph breaks
-      text = text.replace(/\n/g, ' '); // single newlines become spaces
-      text = text.replace(/¶¶/g, '\n\n'); // restore paragraph breaks
-      
-      // Clean up common PDF artifacts
-      text = text.replace(/\f/g, '\n\n'); // form feeds to paragraph breaks
-      text = text.replace(/[\u00A0\u2000-\u200B\u2028\u2029]/g, ' '); // various unicode spaces
-      
-      // Remove repeated headers/footers (simple heuristic)
-      const lines = text.split('\n');
-      if (lines.length > 10) {
-        // Look for lines that repeat frequently (likely headers/footers)
-        const lineFreq: { [key: string]: number } = {};
-        lines.forEach(line => {
-          const cleanLine = line.trim();
-          if (cleanLine.length > 5 && cleanLine.length < 100) {
-            lineFreq[cleanLine] = (lineFreq[cleanLine] || 0) + 1;
-          }
-        });
-
-        // Remove lines that appear more than 3 times (likely headers/footers)
-        const filteredLines = lines.filter(line => {
-          const cleanLine = line.trim();
-          return !lineFreq[cleanLine] || lineFreq[cleanLine] <= 3;
-        });
-        
-        if (filteredLines.length < lines.length * 0.9) { // Only if we removed less than 10%
-          text = filteredLines.join('\n');
-        }
-      }
-
-      // Final cleanup
-      text = this.cleanupWhitespace(text);
-
-      return text;
-    } catch (error) {
-      ztoolkit.log(`[TextFormatter] Error formatting PDF text: ${error}`, 'error');
-      return rawText.trim();
-    }
+    return normalizePdfText(rawText).text;
   }
 
   /**

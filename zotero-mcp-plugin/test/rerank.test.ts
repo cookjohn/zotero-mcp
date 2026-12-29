@@ -202,7 +202,9 @@ describe("semantic search reranking", function () {
       const storeCalls: any[] = [];
       service.initialize = async () => undefined;
       service.fillItemMetadata = async () => undefined;
+      service.getVisibilityFilter = async () => () => true;
       service.embeddingService = {
+        getConfig: () => ({ model: "embedding-model" }),
         embed: async () => ({
           embedding: new Float32Array([1, 0]),
           language: "en",
@@ -210,6 +212,8 @@ describe("semantic search reranking", function () {
         }),
       };
       service.vectorStore = {
+        getStoredDimensions: async () => 2,
+        getIndexModel: async () => "embedding-model",
         search: async (_vector: Float32Array, options: any) => {
           storeCalls.push(options);
           return Array.from({ length: size }, (_, i) => ({

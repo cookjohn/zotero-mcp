@@ -90,14 +90,14 @@ export async function testMCPIntegration(): Promise<{
     }
   }, tests);
 
-  // Test 3: Tool Call - Ping
-  await runTest('Tool Call - Ping', async () => {
+  // Test 3: Tool Call
+  await runTest('Tool Call - get_libraries', async () => {
     const request = {
       jsonrpc: '2.0' as const,
       id: 'test-3',
       method: 'tools/call',
       params: {
-        name: 'ping',
+        name: 'get_libraries',
         arguments: {}
       }
     };
@@ -107,10 +107,10 @@ export async function testMCPIntegration(): Promise<{
     
     const response = await (mcpServer as any).processRequest(request);
     
-    if (response.result) {
+    if (response.result && !response.result.isError) {
       return { success: true, response: response.result };
     } else {
-      throw new Error('Ping tool call failed');
+      throw new Error('Tool call failed');
     }
   }, tests);
 

@@ -13,8 +13,12 @@ export interface ClientConfig {
   configTemplate: (port: number, serverName?: string) => any;
   renderConfig?: (port: number, serverName?: string) => string;
   configLanguage?: string;
-  getInstructions?: (port?: number) => string[];
+  getInstructions?: (port: number, serverName: string) => string[];
 }
+
+/** Server name as an argument of a command line */
+const commandName = (serverName: string) =>
+  serverName.trim().replace(/[^A-Za-z0-9_-]+/g, "-") || "zotero-mcp";
 
 export class ClientConfigGenerator {
   private static readonly CLIENT_CONFIGS: ClientConfig[] = [
@@ -25,25 +29,19 @@ export class ClientConfigGenerator {
       configTemplate: (port: number, serverName = "zotero-mcp") => ({
         mcp_servers: {
           [serverName]: {
-            type: "http",
-            url: `http://127.0.0.1:${port}/mcp`,
-            headers: {
-              "Content-Type": "application/json"
-            }
+            url: `http://127.0.0.1:${port}/mcp`
           }
         }
       }),
       renderConfig: (port: number, serverName = "zotero-mcp") => {
         const safeServerName = ClientConfigGenerator.escapeTomlBasicString(serverName);
         return `[mcp_servers."${safeServerName}"]
-type = "http"
-url = "http://127.0.0.1:${port}/mcp"
-
-[mcp_servers."${safeServerName}".headers]
-"Content-Type" = "application/json"`;
+url = "http://127.0.0.1:${port}/mcp"`;
       },
       configLanguage: "toml",
-      getInstructions: () => getString("codex-cli-instructions").split("\n").filter(s => s.trim())
+      getInstructions: (port, serverName) => getString("codex-cli-instructions", {
+        args: { port: String(port), serverName: commandName(serverName) }
+      }).split("\n")
     },
     {
       name: "claude-code",
@@ -53,43 +51,13 @@ url = "http://127.0.0.1:${port}/mcp"
         type: "http",
         url: `http://127.0.0.1:${port}/mcp`
       }),
-      renderConfig: (port: number) => {
-        return `claude mcp add --transport http zotero-mcp http://127.0.0.1:${port}/mcp`;
+      renderConfig: (port: number, serverName = "zotero-mcp") => {
+        return `claude mcp add --transport http ${commandName(serverName)} http://127.0.0.1:${port}/mcp`;
       },
       configLanguage: "bash",
-      getInstructions: (port: number = 23120) => [
-        "══════════════════════════════════════════════════════════",
-        "  Claude Code MCP 配置指南",
-        "══════════════════════════════════════════════════════════",
-        "",
-        "▶ 添加服务器（复制上方命令执行即可）",
-        "──────────────────────────────────────────────────────────",
-        `   claude mcp add --transport http zotero-mcp http://127.0.0.1:${port}/mcp`,
-        "",
-        "   如需全局可用（所有项目）:",
-        `   claude mcp add --transport http --scope user zotero-mcp http://127.0.0.1:${port}/mcp`,
-        "",
-        "▶ 管理命令",
-        "──────────────────────────────────────────────────────────",
-        "   查看已添加:   claude mcp list",
-        "   查看详情:     claude mcp get zotero-mcp",
-        "   移除服务器:   claude mcp remove zotero-mcp",
-        "   检查状态:     /mcp (在 Claude Code 中)",
-        "",
-        "▶ 作用域说明",
-        "──────────────────────────────────────────────────────────",
-        "   --scope local    仅当前项目（默认）",
-        "   --scope project  通过 .mcp.json 共享给团队",
-        "   --scope user     所有项目全局可用",
-        "",
-        "▶ 前提条件",
-        "──────────────────────────────────────────────────────────",
-        "   ✓ Zotero 必须正在运行",
-        "   ✓ MCP 插件服务已启用",
-        "   ✓ 添加后无需重启 Claude Code",
-        "",
-        "══════════════════════════════════════════════════════════"
-      ]
+      getInstructions: (port, serverName) => getString("claude-code-instructions", {
+        args: { port: String(port), serverName: commandName(serverName) }
+      }).split("\n")
     },
     {
       name: "claude-desktop",
@@ -249,12 +217,12 @@ url = "http://127.0.0.1:${port}/mcp"
           }
         }
       }),
-      getInstructions: (port: number = 23120) => [
+      getInstructions: (port, serverName) => [
         "1. Use Qwen Code's MCP add command:",
-        `   qwen mcp add zotero-mcp http://127.0.0.1:${port}/mcp -t http`,
+        `   qwen mcp add ${commandName(serverName)} http://127.0.0.1:${port}/mcp -t http`,
         "",
         "2. Alternatively, add with custom headers and options:",
-        `   qwen mcp add zotero-mcp http://127.0.0.1:${port}/mcp \\`,
+        `   qwen mcp add ${commandName(serverName)} http://127.0.0.1:${port}/mcp \\`,
         "     -t http \\",
         "     -H 'Content-Type: application/json' \\",
         "     -H 'User-Agent: Qwen-Code-MCP-Client' \\",
@@ -269,12 +237,8 @@ url = "http://127.0.0.1:${port}/mcp"
         "   - get_content: Extract full content from PDFs",
         "   - get_collections: Browse your collections",
         "   - search_fulltext: Search full document content",
-        "   - And 6 more research tools!",
         "",
-        "5. Start using the tools with @ syntax:",
-        "   Example: /analyze @zotero:search_library term:\"machine learning\"",
-        "",
-        "6. Use /mcp command to verify MCP server is active",
+        "5. Use /mcp command to verify MCP server is active",
         "",
         "Note: Ensure Zotero is running and the MCP plugin server is enabled",
         "",
@@ -288,8 +252,8 @@ url = "http://127.0.0.1:${port}/mcp"
     },
     {
       name: "custom-http",
-      displayName: "自定义 HTTP 客户端",
-      description: "通用 HTTP MCP 客户端配置",
+      displayName: "Custom HTTP Client",
+      description: "Generic HTTP MCP client",
       configTemplate: (port: number, serverName = "zotero-mcp") => ({
         name: serverName,
         description: "Zotero MCP Server - Research management and citation tools",
@@ -330,9 +294,9 @@ url = "http://127.0.0.1:${port}/mcp"
     return JSON.stringify(config, null, 2);
   }
 
-  static getInstructions(clientName: string, port?: number): string[] {
+  static getInstructions(clientName: string, port: number, serverName = "zotero-mcp"): string[] {
     const client = this.CLIENT_CONFIGS.find(c => c.name === clientName);
-    return client?.getInstructions?.(port) || [];
+    return client?.getInstructions?.(port, serverName) || [];
   }
 
   static generateFullGuide(clientName: string, port: number, serverName?: string): string {
@@ -342,8 +306,8 @@ url = "http://127.0.0.1:${port}/mcp"
     }
 
     const config = this.generateConfig(clientName, port, serverName);
-    const instructions = this.getInstructions(clientName, port);
     const actualServerName = serverName || "zotero-mcp";
+    const instructions = this.getInstructions(clientName, port, actualServerName);
     const codeLanguage = client.configLanguage || "json";
 
     return `${getString("config-guide-header", { args: { clientName: client.displayName } })}
