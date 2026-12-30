@@ -6,7 +6,7 @@ _This README is also available in: [:gb: English](./README.md) | :cn: 简体中�
 [![Zotero 目标版本 7–11](https://img.shields.io/badge/Zotero-7--11-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org)
 [![Node.js](https://img.shields.io/badge/Node.js-22-green)](https://nodejs.org)
 [![Plugin CI](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.4-blue)](https://www.typescriptlang.org)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-blue)](https://www.typescriptlang.org)
 [![Version](https://img.shields.io/badge/Version-1.10.0-brightgreen)]()
 [![EN doc](https://img.shields.io/badge/Document-English-blue.svg)](README.md)
 [![中文文档](https://img.shields.io/badge/文档-中文-blue.svg)](README-zh.md)
@@ -67,7 +67,7 @@ AI 客户端 ↔ Streamable HTTP ↔ Zotero 插件（集成 MCP 服务器）
 **两步快速开始：**
 
 1.  **安装插件**：
-    *   前往项目的 [Releases 页面](https://github.com/cookjohn/zotero-mcp/releases) 下载最新的 `zotero-mcp-plugin-x.x.x.xpi` 文件。
+    *   前往项目的 [Releases 页面](https://github.com/cookjohn/zotero-mcp/releases) 下载最新的 `zotero-mcp-plugin-X.Y.Z.xpi` 文件（如 `zotero-mcp-plugin-1.10.0.xpi`）。
     *   在 Zotero 中，通过 `工具 -> 附加组件` 安装该 `.xpi` 文件。
     *   重启 Zotero。
 
@@ -80,17 +80,19 @@ AI 客户端 ↔ Streamable HTTP ↔ Zotero 插件（集成 MCP 服务器）
 
 配置完成后，您就可以在 AI 助手中通过自然语言与您的 Zotero 文献库进行交互了。
 
-**配置示例（Claude Desktop）：**
+**配置示例（Claude Desktop，通过 `mcp-remote` 桥接到 HTTP 服务器）：**
 ```json
 {
   "mcpServers": {
-    "zotero": {
-      "transport": "streamable_http",
-      "url": "http://127.0.0.1:23120/mcp"
+    "zotero-mcp": {
+      "command": "npx",
+      "args": ["mcp-remote", "http://127.0.0.1:23120/mcp"],
+      "env": {}
     }
   }
 }
 ```
+Codex CLI、Claude Code、Cherry Studio、Gemini CLI 等原生支持 Streamable HTTP 的客户端直接连接 `http://127.0.0.1:23120/mcp`。插件里的「生成客户端配置」按钮会给出每种客户端对应的配置片段。
 
 **使用示例:**
 
@@ -114,10 +116,11 @@ AI 客户端 ↔ Streamable HTTP ↔ Zotero 插件（集成 MCP 服务器）
 
 #### 支持的 AI 客户端
 
-- **Claude Desktop**: Streamable HTTP MCP 支持
-- **Cherry Studio**: Streamable HTTP 支持
-- **Cursor IDE**: Streamable HTTP MCP 支持
-- **自定义实现**: Streamable HTTP 协议
+插件的配置生成器覆盖 Codex CLI、Claude Code、Claude Desktop、Cline、Continue.dev、Cursor、Cherry Studio、Gemini CLI、Chatbox、WorkBuddy、Trae AI 和 Qwen Code，以及任何支持 Streamable HTTP 的客户端：
+
+- **原生 Streamable HTTP 客户端**（Codex CLI、Claude Code、Cherry Studio、Gemini CLI、Chatbox 等）：直接连接 `http://127.0.0.1:<端口>/mcp`。
+- **不原生支持 HTTP 的客户端**（Claude Desktop、Cursor、Cline、Continue.dev 等）：通过 `mcp-remote` 桥接（`npx mcp-remote http://127.0.0.1:<端口>/mcp`）。
+- **自定义实现**：Streamable HTTP 协议
 
 ### 验证与故障排查
 
@@ -134,19 +137,22 @@ AI 客户端 ↔ Streamable HTTP ↔ Zotero 插件（集成 MCP 服务器）
 
 如果连接失败或工具不工作，请按以下步骤排查：
 
+MCP 服务器内置在 Zotero 插件里，不需要单独的 Node.js 进程。排查时依次检查：
+
 | 步骤 | 检查项 | 解决方案 |
 | :--- | :--- | :--- |
 | **1** | **Zotero 插件服务** | 确保 Zotero 正在运行，并且在 `首选项 -> Zotero MCP Plugin` 中，"Enable Server" 已被勾选。 |
-| **2** | **路径配置** | 确认 AI 客户端中的 `command` 设置为 `node`，并且作为参数的 `index.js` **绝对路径**完全正确。路径错误是导致失败的最常见原因。 |
-| **3** | **端口冲突** | 如果 Zotero 插件端口 `23119` 被占用，请在插件设置中更换端口，并在 `zotero-mcp-server` 目录下创建 `.env` 文件，内容为 `ZOTERO_API_PORT=新端口号`。 |
-| **4** | **查看日志** | 大多数客户端都提供 MCP 服务器的日志输出功能。在 MCP 配置界面寻找 "Show Logs" 或类似的按钮。日志是定位问题的最有效工具，通常会明确指出是路径错误、命令失败还是其他问题。 |
-| **5** | **防火墙/安全软件** | 确认您的防火墙或安全软件没有阻止 `node.exe` (Windows) 或 `node` (macOS/Linux) 的网络通信。 |
-| **6** | **环境依赖** | 确保您的系统中已安装 Node.js (版本 18+)。您可以在终端中运行 `node -v` 来检查版本。 |
+| **2** | **端口一致** | 插件默认端口是 `23120`。确认 AI 客户端配置里的端口与插件设置中的端口一致；如被占用可在插件设置中更换端口，并同步修改客户端配置。 |
+| **3** | **客户端配置格式** | 用插件里的「生成客户端配置」按钮生成对应客户端的片段。原生 Streamable HTTP 客户端填 URL；Claude Desktop、Cursor 等需要 `npx mcp-remote` 桥接。 |
+| **4** | **查看日志** | 大多数客户端都提供 MCP 服务器的日志输出功能。在 MCP 配置界面寻找 "Show Logs" 或类似的按钮。需要逐条请求日志时，在 Zotero 配置编辑器中把 `extensions.zotero.zotero-mcp-plugin.mcp.server.trace` 设为 `true`。 |
+| **5** | **防火墙/安全软件** | 确认防火墙或安全软件没有阻止 Zotero 监听本地端口。默认只监听回环地址；若开启了远程访问，还需放行对应网卡。 |
+| **6** | **工具不出现** | 写入操作默认关闭（6 个写入工具因此不出现，分类写入工具调用会被拒绝），语义搜索可在偏好设置中关闭（3 个语义工具因此不出现）。需要时请在插件设置中开启。 |
 
 **3. 常见错误信息**
 
-*   **`command not found` 或 `spawn ENOENT`**: 通常表示 `node` 命令不存在或路径错误。请检查 Node.js 是否已正确安装并加入了系统环境变量，或者检查客户端配置中的命令是否正确。
-*   **`Error: connect ECONNREFUSED 127.0.0.1:23119`**: 表示 MCP 服务器无法连接到 Zotero 插件。请执行上述排查指南的第 1 步和第 3 步。
+*   **`Error: connect ECONNREFUSED 127.0.0.1:23120`**: 客户端连不上插件内置的 MCP 服务器。请检查上面第 1、2 步：Zotero 是否在运行、服务器是否启用、端口是否一致。
+*   **`mcp-remote` 报错或超时**: 桥接进程 `npx` 不存在或无法安装 `mcp-remote`。请确认 Node.js 已安装并在 PATH 中；这类客户端的桥接进程本身需要 Node.js。
+*   **工具不存在 / 调用被拒绝**: 写入类工具默认关闭，集合写入工具在关闭时调用会被拒绝。请到插件设置中开启「启用写入操作」。
 *   **JSON 格式错误**: 在手动编辑配置文件时，请确保您的 JSON 语法正确，没有遗漏逗号或括号。
 
 如果以上步骤均无法解决问题，请前往 [GitHub Issues](https://github.com/cookjohn/zotero-mcp/issues) 页面，并附上您的操作系统、客户端版本和相关的日志信息，以便我们更好地帮助您。
@@ -164,7 +170,7 @@ AI 客户端 ↔ Streamable HTTP ↔ Zotero 插件（集成 MCP 服务器）
 -   **统一内容提取**: 从 PDF、附件、笔记、摘要、网页快照中提取内容，支持四种模式（minimal/preview/standard/complete）
 -   **智能批注系统**: 按颜色、标签、关键词搜索和检索 PDF 高亮、注释和笔记，支持智能排序
 -   **分类管理**: 浏览、搜索分类层级结构，获取分类详情、子分类和条目列表
--   **语义搜索**: 基于 AI 向量嵌入的语义搜索，支持 OpenAI、Ollama、NVIDIA NIM 等 Embedding API，发现概念相关的文献
+-   **语义搜索**: 基于 AI 向量嵌入的语义搜索，内置 OpenAI、Google Gemini、阿里云百炼、智谱 AI、OpenRouter、硅基流动、Voyage AI、NVIDIA NIM、Ollama 等服务商预设，也可填入任意 OpenAI 兼容端点（自定义）
 -   **写入功能**: 创建/修改笔记、管理标签、更新元数据字段、创建新条目并关联独立 PDF
 -   **全文数据库**: 缓存的 PDF 全文数据库，支持列表、搜索、获取和统计操作
 -   **独立附件管理**: 搜索和管理只有 PDF 没有元数据信息的独立条目
@@ -238,7 +244,7 @@ AI 客户端 ↔ Streamable HTTP ↔ Zotero 插件（集成 MCP 服务器）
 
 插件包含了集成的 MCP 服务器，使用 Streamable HTTP 协议：
 
-**Streamable HTTP 连接示例（Claude Desktop）：**
+**连接示例（Claude Desktop，通过 `mcp-remote` 桥接）：**
 
 1. 找到 Claude Desktop 配置文件：
    - **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
@@ -249,15 +255,18 @@ AI 客户端 ↔ Streamable HTTP ↔ Zotero 插件（集成 MCP 服务器）
    ```json
    {
      "mcpServers": {
-       "zotero": {
-         "transport": "streamable_http",
-         "url": "http://127.0.0.1:23120/mcp"
+       "zotero-mcp": {
+         "command": "npx",
+         "args": ["mcp-remote", "http://127.0.0.1:23120/mcp"],
+         "env": {}
        }
      }
    }
    ```
 
 3. 重启 Claude Desktop 应用
+
+原生支持 Streamable HTTP 的客户端（Codex CLI、Claude Code、Cherry Studio、Gemini CLI 等）直接填入 `http://127.0.0.1:23120/mcp`，无需桥接。
 
 ### 步骤 4: 开始使用
 
@@ -319,28 +328,40 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 
 ## 🔧 API 参考（MCP 工具列表）
 
-插件集成的 MCP 服务器提供以下 **32 个工具**，分为 6 大类：
+插件集成的 MCP 服务器提供以下 **32 个工具**，分为 6 大类。写入操作和语义搜索可以在插件偏好设置中关闭。关闭后，第五节的 6 个工具和 3 个语义搜索工具不再出现在 `tools/list` 中；第二节的 5 个分类写入工具仍会列出，但调用会被拒绝。
 
-### 一、搜索与查询（7 个）
+所有工具都接受可选的 `libraryID`（number）以指定目标文库，省略时为个人文库。
+
+### 一、搜索与查询（10 个）
+
+#### `get_libraries`
+列出当前客户端可用的全部 Zotero 文库及其基本信息。参数：`limit`、`offset`。
+
+#### `search_libraries`
+按名称搜索文库。参数：`q`（必需）、`limit`、`offset`。
 
 #### `search_library`
-高级文献库搜索，支持多维度筛选、布尔运算、相关性评分和智能模式控制。
+高级文献库搜索。所有给定条件必须同时满足；结果分页返回，`pagination.total` 为匹配总数。
 
 | 参数 | 类型 | 描述 |
 |---|---|---|
 | `q` | string | 通用搜索关键词 |
 | `title` | string | 标题搜索（支持 `titleOperator`: contains/exact/startsWith/endsWith/regex） |
-| `yearRange` | string | 年份范围（如 "2020-2023"） |
-| `fulltext` | string | 全文搜索（附件/笔记内容），支持 `fulltextMode`: attachment/note/both |
+| `creator` | string | 作者或编者姓名包含的文本 |
+| `yearRange` | string | 年份范围：如 "2020-2023"、"2020-"、"-2023" 或 "2020"；无日期的条目不参与 |
+| `tags` | string[] | 按标签筛选，配合 `tagMode`（any/all/none，默认 any） |
+| `collection` | string | 只搜索直接归入该分类的条目 |
+| `fulltext` | string | 全文搜索（附件/笔记内容），支持 `fulltextMode`: attachment/note/both，`fulltextOperator`: contains/exact/regex |
 | `itemType` | string | 文献类型筛选（journalArticle/book/attachment 等） |
-| `includeAttachments` | string | 设为 "true" 可搜索独立 PDF 条目 |
+| `includeAttachments` | string | 设为 "true" 可搜索独立 PDF 条目（`itemType="attachment"` 时无需再设） |
 | `mode` | string | 处理模式：minimal(30)/preview(100)/standard(自适应)/complete(500+) |
 | `relevanceScoring` | boolean | 启用相关性评分 |
-| `sort` | string | 排序：relevance/date/title/year |
+| `sort` | string | 排序：relevance/date/title/year/creator/dateAdded/dateModified |
+| `direction` | string | asc/desc；title 与 creator 默认 asc，其余默认 desc |
 | `limit` / `offset` | number | 分页控制 |
 
 #### `search_annotations`
-按关键词、颜色或标签搜索笔记，以及 PDF、EPUB 和网页快照中的批注。会搜索高亮原文、评论、笔记和标签；包含完整短语的排在最前，其次是包含更多词语的结果。不传 `q` 时按修改时间从新到旧排列。
+按关键词、颜色或标签搜索笔记，以及 PDF、EPUB 和网页快照中的批注。`q`、`colors`、`tags` 至少提供一个。会搜索高亮原文、评论、笔记和标签；包含完整短语的排在最前，其次是包含更多词语的结果。不传 `q` 时按修改时间从新到旧排列。
 
 | 参数 | 类型 | 描述 |
 |---|---|---|
@@ -375,6 +396,19 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 #### `get_item_details`
 获取单个文献的元数据：各字段、作者、标签、所属分类、附件，以及笔记的开头部分。参数：`itemKey`（必需）、`mode`。完整笔记用 `get_annotations` 读取。
 
+#### `get_annotations`
+按阅读顺序获取单个条目的笔记与批注：带评论的高亮、页面便签、下划线等，来源包括 PDF、EPUB 和网页快照。`itemKey`、`annotationId`、`annotationIds` 三者至少提供一个。
+
+| 参数 | 类型 | 描述 |
+|---|---|---|
+| `itemKey` | string | 条目 Key；也可传附件 Key，只取该附件的批注 |
+| `annotationId` / `annotationIds` | string / string[] | 按 ID 读取指定批注的完整内容 |
+| `types` | string[] | 默认返回所有带文字、评论或标签的批注 |
+| `colors` / `tags` | string[] | 按颜色、标签过滤 |
+| `mode` | string | 每条返回的字符数：minimal(500)/preview(1500)/standard(3000)/complete(全部) |
+| `maxTokens` | number | token 上限，放不下的条目留到下一页 |
+| `limit` / `offset` | number | 分页；`metadata.pagination` 带有 `nextOffset` 时，将其作为 `offset` 继续 |
+
 #### `get_item_abstract`
 获取条目的摘要/简介。参数：`itemKey`（必需）、`format`（json/text）。
 
@@ -394,7 +428,9 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 
 读不到文本的附件会列在 `metadata.skippedAttachments` 中并注明原因。EPUB 需要先由 Zotero 建立全文索引。
 
-### 二、分类管理（4 个）
+### 二、分类管理（9 个）
+
+四个只读工具始终可用。五个写入工具（`create_collection`、`update_collection`、`delete_collection`、`add_items_to_collection`、`remove_items_from_collection`）需要在偏好设置中开启「启用写入操作」——该开关默认关闭，关闭期间调用会被拒绝。
 
 列表以 `results` 返回，并附带 `pagination`；其中有 `nextOffset` 时，将其作为 `offset` 继续获取。
 
@@ -409,6 +445,21 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 
 #### `get_subcollections`
 获取子分类列表。参数：`collectionKey`（必需）、`limit`、`offset`、`recursive`（是否递归）。
+
+#### `create_collection`
+创建分类，可选挂到某个父分类下。参数：`name`（必需）、`parentCollection`（省略则创建顶层分类）。
+
+#### `update_collection`
+重命名或移动分类。参数：`collectionKey`（必需）、`name`（新名称）、`parentCollection`（新父分类的 Key；传 `""` 移到顶层）。
+
+#### `delete_collection`
+删除分类。**破坏性操作。** 默认只把条目移出该分类、不删除条目；`deleteItems` 设为 `true` 时同时把条目移入回收站。参数：`collectionKey`（必需）、`deleteItems`（默认 false）。
+
+#### `add_items_to_collection`
+把条目加入分类。参数：`collectionKey`（必需）、`itemKeys`（必需，数组）。
+
+#### `remove_items_from_collection`
+把条目移出分类，条目仍保留在文库中。参数：`collectionKey`（必需）、`itemKeys`（必需，数组）。
 
 ### 三、语义搜索（3 个，可在偏好设置中禁用）
 
@@ -461,7 +512,9 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | `itemKeys` | string[] | 指定条目（get 操作） |
 | `limit` | number | 最大结果数 |
 
-### 五、写入操作（6 个，可在偏好设置中禁用）
+### 五、写入操作（6 个，默认关闭，需在偏好设置中开启）
+
+这 6 个工具在偏好设置里开启「启用写入操作」之前不会出现在 `tools/list` 中（默认关闭）；第二节的 5 个分类写入工具仍会列出，但调用会被拒绝。语义搜索关闭时，`semantic_search`、`find_similar`、`semantic_status` 同样会隐藏。
 
 #### `write_note`
 创建或修改 Zotero 笔记，支持 Markdown 自动转换为 HTML。
@@ -509,7 +562,7 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | `creators` | array | 作者列表 |
 | `tags` | string[] | 标签 |
 | `attachmentKeys` | string[] | 要关联的独立附件 Key 列表 |
-| `parentKey` | string | reparent 操作的目标父条目 Key（import 亦可用） |
+| `parentKey` | string | reparent 操作的目标父条目 Key（仅 reparent 使用） |
 | `filePath` | string | import 操作：要导入文件的本地绝对路径 |
 | `parentItemKey` | string | import 操作：目标父条目 Key |
 | `title` | string | import 操作：附件显示标题（默认为文件名） |
@@ -520,13 +573,15 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 
 | 参数 | 类型 | 描述 |
 |---|---|---|
-| `identifiers` | string | **必需**，一个或多个标识符（换行/逗号分隔） |
-| `libraryID` | number | 目标文库（默认个人文库） |
-| `collectionKey` | string | 导入到指定分类 |
-| `saveAttachments` | boolean | 是否自动下载附件（默认 true） |
-| `duplicates` / `titleDuplicates` | string | 重复处理策略（flag/skip/off） |
-| `dryRun` | boolean | 仅解析标识符不导入 |
-| `async` / `jobID` | - | 大批量后台任务与轮询 |
+| `identifiers` | string[] | **必需**，每项一个标识符，如 `["10.1109/ICRA48891.2023.10160731", "arXiv:2304.00464"]`；纯 arXiv 编号需加 `arXiv:` 前缀 |
+| `collectionKey` | string | 导入到指定分类（8 位 Key），省略则存入文库根目录 |
+| `saveAttachments` | boolean | 是否自动下载开放获取的 PDF（默认 true） |
+| `skipExisting` | boolean | 文库中已存在同一标识符时跳过而不重复创建（默认 true） |
+| `fileExisting` | boolean | 条目已存在时，同时把它加入目标分类；这是本工具修改已有条目的唯一方式（默认 false） |
+| `titleDuplicates` | string | 导入条目与库中已有条目标题重复时的处理：flag（保留并标记，默认）/skip（移入回收站）/off（不检查） |
+| `dryRun` | boolean | 只解析标识符、不写入（默认 false） |
+| `delayMs` | number | 两次查询之间的间隔毫秒数（默认 500） |
+| `async` / `jobID` | - | 超过 3 个标识符自动转为后台任务；之后带 `jobID` 轮询 |
 
 #### `trash_item`
 将一个或多个条目移入 Zotero 回收站。条目可在回收站中恢复，直到用户清空回收站；不支持永久删除（传入 `permanent` 会被拒绝）。
@@ -654,7 +709,7 @@ if (mcp && mcp.api && mcp.api.unregisterAllTools) {
 
 #### 1. 连接被拒绝错误
 
-**问题**: `Error: connect ECONNREFUSED 127.0.0.1:PORT`
+**问题**: `Error: connect ECONNREFUSED 127.0.0.1:23120`（或你改过的端口）
 **解决方案**:
 - 确保 Zotero 正在运行
 - 检查 Zotero 插件是否已启用
@@ -676,7 +731,7 @@ if (mcp && mcp.api && mcp.api.unregisterAllTools) {
 **问题**: Claude 不显示 Zotero 相关工具
 **解决方案**:
 - 检查 `claude_desktop_config.json` 中的配置是否正确
-- 确保使用了 `"transport": "streamable_http"` 配置
+- Claude Desktop 不原生支持 Streamable HTTP，需通过 `npx mcp-remote http://127.0.0.1:23120/mcp` 桥接（见上文配置示例）
 - 确保 JSON 格式正确
 - 重启 Claude Desktop 应用
 
