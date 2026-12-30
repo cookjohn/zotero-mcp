@@ -6,7 +6,7 @@ _This README is also available in: [:cn: 简体中文](./README-zh.md) | :gb: En
 [![Zotero target versions 7–11](https://img.shields.io/badge/Zotero-7--11-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org)
 [![Node.js](https://img.shields.io/badge/Node.js-22-green)](https://nodejs.org)
 [![Plugin CI](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/cookjohn/zotero-mcp/actions/workflows/ci.yml)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.4-blue)](https://www.typescriptlang.org)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-blue)](https://www.typescriptlang.org)
 [![Version](https://img.shields.io/badge/Version-1.10.0-brightgreen)]()
 [![EN doc](https://img.shields.io/badge/Document-English-blue.svg)](README.md)
 [![中文文档](https://img.shields.io/badge/文档-中文-blue.svg)](README-zh.md)
@@ -66,7 +66,7 @@ Simply put, Zotero MCP is a bridge connecting your AI client (like Cherry Studio
 **Two-Step Quick Start:**
 
 1.  **Install the Plugin**:
-    *   Go to the project's [Releases Page](https://github.com/cookjohn/zotero-mcp/releases) to download the latest `zotero-mcp-plugin-x.x.x.xpi` file.
+    *   Go to the project's [Releases Page](https://github.com/cookjohn/zotero-mcp/releases) to download the latest `zotero-mcp-plugin-X.Y.Z.xpi` file.
     *   In Zotero, install the `.xpi` file via `Tools -> Add-ons`.
     *   Restart Zotero.
 
@@ -94,9 +94,10 @@ For troubleshooting, set `extensions.zotero.zotero-mcp-plugin.mcp.server.trace` 
 
 #### Supported AI Clients
 
-- **Claude Desktop**: Streamable HTTP MCP support
-- **Cherry Studio**: Streamable HTTP support
-- **Cursor IDE**: Streamable HTTP MCP support
+The plugin's configuration generator covers Codex CLI, Claude Code, Claude Desktop, Cline, Continue.dev, Cursor, Cherry Studio, Gemini CLI, Chatbox, WorkBuddy, Trae AI and Qwen Code, plus any client that speaks Streamable HTTP:
+
+- **Native Streamable HTTP clients** (Codex CLI, Claude Code, Cherry Studio, Gemini CLI, Chatbox, …): connect to `http://127.0.0.1:<port>/mcp` directly.
+- **Clients without native HTTP support** (Claude Desktop, Cursor, Cline, Continue.dev, …): use the `mcp-remote` bridge (`npx mcp-remote http://127.0.0.1:<port>/mcp`).
 - **Custom implementations**: Streamable HTTP protocol
 
 For detailed client-specific configuration instructions, see the [Chinese README](./README-zh.md).
@@ -150,17 +151,19 @@ The plugin includes an integrated MCP server that uses Streamable HTTP:
 2.  **Generate client configuration** using the plugin's built-in generator
 3.  **Configure your AI client** with the generated Streamable HTTP configuration
 
-Example configuration for Claude Desktop:
+Example configuration for Claude Desktop, which reaches HTTP servers through `mcp-remote`:
 ```json
 {
   "mcpServers": {
-    "zotero": {
-      "transport": "streamable_http",
-      "url": "http://127.0.0.1:23120/mcp"
+    "zotero-mcp": {
+      "command": "npx",
+      "args": ["mcp-remote", "http://127.0.0.1:23120/mcp"],
+      "env": {}
     }
   }
 }
 ```
+Clients with native Streamable HTTP support (Codex CLI, Claude Code, Cherry Studio, Gemini CLI, …) connect to `http://127.0.0.1:23120/mcp` directly. The plugin's **Generate Client Configuration** button produces the matching snippet for each client.
 
 ---
 
@@ -174,7 +177,7 @@ Example configuration for Claude Desktop:
 -   **Smart Annotation System**: Search and retrieve PDF highlights, annotations, and notes by color, tags, and keywords with intelligent ranking
 -   **Collection Management**: Browse, search collection hierarchies, get collection details, subcollections, and item lists
 -   **Semantic Search**: AI-powered semantic search using embedding vectors
-    - Supports OpenAI, Ollama, and NVIDIA NIM embedding APIs (auto-detection)
+    - Provider presets for OpenAI, Google Gemini, Alibaba Cloud Bailian, Zhipu AI, OpenRouter, SiliconFlow, Voyage AI, NVIDIA NIM and Ollama, plus any OpenAI-compatible endpoint (custom)
     - Vector indexing with SQLite-vec storage
     - Index status column in main library view
     - Collection/item context menu for index management
@@ -205,18 +208,31 @@ Here are some screenshots demonstrating the functionality of Zotero MCP:
 
 ## 🔧 API Reference (MCP Tools)
 
-The integrated MCP server provides **32 tools** in 6 categories:
+The integrated MCP server provides **32 tools** in 6 categories. Write operations and semantic search can be switched off in the plugin preferences. The six tools in section 5 and the three semantic tools are then left out of `tools/list`; the five collection write tools in section 2 stay listed but reject calls while writes are off.
 
-### 1. Search & Query (7 tools)
+Every tool accepts an optional `libraryID` (number) to target a specific Zotero library; it defaults to the user library.
+
+### 1. Search & Query (10 tools)
+
+#### `get_libraries`
+List all Zotero libraries available in the current client with minimal metadata. Params: `limit`, `offset`.
+
+#### `search_libraries`
+Search libraries by name. Params: `q` (required), `limit`, `offset`.
 
 #### `search_library`
-Advanced library search with multi-dimensional filtering, boolean operators, relevance scoring, and intelligent mode control.
-- `q`, `title`, `titleOperator`, `yearRange`, `fulltext`, `fulltextMode`, `itemType`, `includeAttachments`, `mode` (minimal/preview/standard/complete), `relevanceScoring`, `sort`, `limit`, `offset`
+Advanced library search. All given conditions must match; results are paginated and `pagination.total` is the number of matches.
+- `q`, `title`, `titleOperator` (contains/exact/startsWith/endsWith/regex), `creator`, `yearRange` (e.g. `"2020-2023"`, `"2020-"`, `"-2023"`, `"2020"`; items without a date are left out)
+- `tags` (string array), `tagMode` (any/all/none), `collection` (only items filed directly in that collection)
+- `fulltext`, `fulltextMode` (attachment/note/both), `fulltextOperator` (contains/exact/regex)
+- `itemType`, `includeAttachments` ("true"/"false"; not needed with `itemType="attachment"`)
+- `mode` (minimal/preview/standard/complete), `relevanceScoring`
+- `sort` (relevance/date/title/year/creator/dateAdded/dateModified), `direction` (asc/desc), `limit`, `offset`
 
 #### `search_annotations`
-Search notes and the annotations in PDFs, EPUBs and snapshots by words, colors or tags.
+Search notes and the annotations in PDFs, EPUBs and snapshots by words, colors or tags. At least one of `q`, `colors` or `tags` is required.
 - `q`: the whole phrase ranks first, then entries with more of its words. Highlighted text, comments, notes and tags are searched. Without `q` the newest entries come first.
-- `itemKeys`, `types` (note/highlight/annotation/ink/text/image), `colors`, `tags`, `minRelevance`, `mode`, `maxTokens`, `limit`, `offset`
+- `itemKeys`, `types` (note/highlight/annotation/ink/text/image), `colors`, `tags`, `minRelevance` (0–1, default 0.1; only applies when `q` is given), `mode`, `maxTokens`, `limit` (default 15), `offset`
 
 `text` is a sticky note on a page and `annotation` an underline or text box. When `metadata.pagination` has a `nextOffset`, pass it as `offset` to continue.
 
@@ -233,6 +249,13 @@ Search collections of all levels by name. Params: `q` (required), `limit`, `offs
 #### `get_item_details`
 Get the metadata of one item: fields, creators, tags, collections, attachments and the beginning of its notes. Params: `itemKey` (required), `mode`. `get_annotations` returns the notes in full.
 
+#### `get_annotations`
+Get the notes and annotations of one item in reading order: highlights with their comments, sticky notes, underlines and more, from PDFs, EPUBs and snapshots. One of `itemKey`, `annotationId` or `annotationIds` is required.
+- `itemKey`: key of an item, or of one attachment to get only its annotations
+- `annotationId`, `annotationIds`: fetch specific annotations by id
+- `types` (default: all with text, a comment or tags), `colors`, `tags`
+- `mode` (characters per entry), `maxTokens`, `limit`, `offset`; when `metadata.pagination` has a `nextOffset`, pass it as `offset`
+
 #### `get_item_abstract`
 Get item abstract/summary. Params: `itemKey` (required), `format` (json/text).
 
@@ -245,7 +268,9 @@ Read the text of PDFs, EPUBs, webpage snapshots, text files, notes and abstracts
 
 Attachments without readable text are listed in `metadata.skippedAttachments` with the reason. EPUBs need to be indexed by Zotero first.
 
-### 2. Collection Management (4 tools)
+### 2. Collection Management (9 tools)
+
+The four read-only tools are always available. The five write tools (`create_collection`, `update_collection`, `delete_collection`, `add_items_to_collection`, `remove_items_from_collection`) require **Write Operations** to be enabled in the preferences — the switch is off by default, and calls are rejected while it is off.
 
 Lists come as `results` with `pagination`. When it has a `nextOffset`, pass it as `offset` to continue.
 
@@ -260,6 +285,21 @@ List the items of a collection with title, creators, year, publication, DOI and 
 
 #### `get_subcollections`
 Get subcollections. Params: `collectionKey` (required), `limit`, `offset`, `recursive`.
+
+#### `create_collection`
+Create a collection, optionally nested under a parent. Params: `name` (required), `parentCollection` (omit for a top-level collection).
+
+#### `update_collection`
+Rename or move a collection. Params: `collectionKey` (required), `name` (new name), `parentCollection` (key of the new parent; `""` moves to top level).
+
+#### `delete_collection`
+Delete a collection. **Destructive.** By default the items are only removed from the collection, not deleted; set `deleteItems` to `true` to also send them to Trash. Params: `collectionKey` (required), `deleteItems` (default false).
+
+#### `add_items_to_collection`
+Add items to a collection. Params: `collectionKey` (required), `itemKeys` (required, array).
+
+#### `remove_items_from_collection`
+Remove items from a collection; the items stay in the library. Params: `collectionKey` (required), `itemKeys` (required, array).
 
 ### 3. Semantic Search (3 tools, can be disabled in preferences)
 
@@ -303,7 +343,9 @@ Access cached full-text content database (read-only).
 
 `search` ranks all matching items by the number of matches and reports `totalMatches`. The database holds the text saved when semantic indexing ran. To search the whole library, use `search_fulltext`.
 
-### 5. Write Operations (6 tools, can be disabled in preferences)
+### 5. Write Operations (6 tools, off by default — enable in preferences)
+
+These six tools are hidden from `tools/list` until **Write Operations** is enabled in the plugin preferences (off by default); the five collection write tools in section 2 stay listed but reject calls while it is off. `semantic_search`, `find_similar` and `semantic_status` are likewise hidden when semantic search is disabled.
 
 #### `write_note`
 Create or modify Zotero notes. Supports Markdown auto-conversion to HTML.
@@ -325,11 +367,14 @@ The default file limit is 50 MiB (`extensions.zotero.zotero-mcp-plugin.upload.ma
 
 #### `write_item`
 Create new items, reparent existing attachments, or import local files as attachments.
-- `action` (required: create/reparent/import), `itemType`, `fields`, `creators`, `tags`, `attachmentKeys`, `parentKey`, `filePath`, `parentItemKey`, `title`, `linkMode` (import: `imported_file` copies into Zotero storage, `linked_file` links in place — personal library only), `libraryID`
+- `action` (required: create/reparent/import), `itemType`, `fields`, `creators`, `tags`, `attachmentKeys`, `filePath`, `title`, `linkMode` (import: `imported_file` copies into Zotero storage, `linked_file` links in place — personal library only), `libraryID`
+- `parentKey`: for `reparent`, the target parent item
+- `parentItemKey`: for `import`, the item to attach the file to
 
 #### `add_by_identifier`
 Import items by identifier (DOI, arXiv, ISBN, PMID, ADS bibcode) using Zotero's native resolvers — the same pipeline as the desktop "magic wand", including translator metadata and automatic attachment fetching.
-- `identifiers` (required), `libraryID`, `collectionKey`, `saveAttachments`, `duplicates`, `titleDuplicates`, `dryRun`, `async`, `jobID`
+- `identifiers` (required, array of strings — one identifier per entry, e.g. `["10.1109/ICRA48891.2023.10160731", "arXiv:2304.00464"]`; prefix bare arXiv numbers with `arXiv:`)
+- `collectionKey`, `saveAttachments` (default true), `skipExisting` (default true), `fileExisting` (default false), `titleDuplicates` (flag/skip/off, default flag), `dryRun`, `delayMs` (default 500), `async`, `jobID`
 
 #### `trash_item`
 Move one or more items to Zotero Trash. Items stay recoverable until the user empties Trash; permanent deletion is not supported (`permanent` is rejected).
