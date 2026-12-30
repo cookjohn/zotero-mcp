@@ -6,6 +6,7 @@ export interface SemanticSearchArguments {
   topK?: number;
   minScore?: number;
   language?: "zh" | "en" | "all";
+  rerank?: boolean;
 }
 
 /**
@@ -19,6 +20,7 @@ export function parseSemanticSearchArguments(args: any): SemanticSearchArguments
     topK: topK && Math.min(topK, MAX_RESULTS),
     minScore: parseScore(args.minScore),
     language: parseLanguage(args.language),
+    rerank: parseRerank(args.rerank),
   };
 }
 
@@ -37,4 +39,11 @@ function parseLanguage(value: unknown): "zh" | "en" | "all" | undefined {
     throw new SearchArgumentError(`Invalid language "${value}". Use "zh", "en" or "all".`);
   }
   return value;
+}
+
+function parseRerank(value: unknown): boolean | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (value === true || value === "true") return true;
+  if (value === false || value === "false") return false;
+  throw new SearchArgumentError("rerank must be true or false");
 }

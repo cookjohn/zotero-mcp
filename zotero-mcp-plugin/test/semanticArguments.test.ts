@@ -4,9 +4,9 @@ import { parseSemanticSearchArguments } from "../src/modules/semantic/searchArgu
 
 describe("arguments of the semantic tools", function () {
   it("leaves out what the client left out", function () {
-    const none = { topK: undefined, minScore: undefined, language: undefined };
+    const none = { topK: undefined, minScore: undefined, language: undefined, rerank: undefined };
     expect(parseSemanticSearchArguments({})).to.deep.equal(none);
-    expect(parseSemanticSearchArguments({ topK: null, minScore: null, language: "" })).to.deep.equal(none);
+    expect(parseSemanticSearchArguments({ topK: null, minScore: null, language: "", rerank: null })).to.deep.equal(none);
     expect(parseSemanticSearchArguments({ topK: 0 })).to.deep.equal(none);
   });
 
@@ -15,12 +15,19 @@ describe("arguments of the semantic tools", function () {
       topK: 5,
       minScore: 0.5,
       language: "zh",
+      rerank: undefined,
     });
     expect(parseSemanticSearchArguments({ topK: 100000, minScore: 0 })).to.include({ topK: 200, minScore: 0 });
   });
 
+  it("accepts rerank as a boolean or as text", function () {
+    for (const [value, expected] of [[true, true], ["true", true], [false, false], ["false", false]]) {
+      expect(parseSemanticSearchArguments({ rerank: value }).rerank).to.equal(expected);
+    }
+  });
+
   it("refuses values that mean nothing", function () {
-    for (const args of [{ topK: -1 }, { topK: 1.5 }, { minScore: 50 }, { minScore: "high" }, { language: "fr" }]) {
+    for (const args of [{ topK: -1 }, { topK: 1.5 }, { minScore: 50 }, { minScore: "high" }, { language: "fr" }, { rerank: "yes" }]) {
       expect(() => parseSemanticSearchArguments(args), JSON.stringify(args)).to.throw();
     }
   });

@@ -150,6 +150,33 @@ describe("Semantic index", function () {
     expect(await findKeys("music")).to.have.members([trashed.key, kept.key]);
   });
 
+  it("reranks what the vector search found", async function () {
+    await addItems(3, "music");
+    await addItem("The economy of cities");
+    await service.buildIndex();
+    const requestEmbeddings = Z.HTTP.request;
+    let documents: string[] = [];
+    Z.HTTP.request = async (method: string, url: string, options: any) => {
+      if (!url.endsWith("/rerank")) return requestEmbeddings(method, url, options);
+      documents = JSON.parse(options.body).documents;
+      const results = documents.map((_, index) => ({ index, relevance_score: index / 10 }));
+      return { status: 200, response: { results } };
+    };
+    Z.Prefs.set(`${PREFIX}reranking.apiBase`, "http://mock.test/v1", true);
+    Z.Prefs.set(`${PREFIX}reranking.model`, "mock-reranker", true);
+    try {
+      const options = { topK: 2, minScore: 0.7, rerank: true };
+      const { results, rerank } = await service.searchWithInfo("music", options);
+      expect(rerank).to.include({ applied: true, model: "mock-reranker", candidates: 3 });
+      expect(results.map((result) => result.score)).to.deep.equal([0.2, 0.1]);
+      expect(documents[2]).to.contain(results[0].title);
+      expect(results[0].vectorScore).to.be.greaterThan(0.7);
+    } finally {
+      Z.Prefs.clear(`${PREFIX}reranking.apiBase`, true);
+      Z.Prefs.clear(`${PREFIX}reranking.model`, true);
+    }
+  });
+
   it("says when an item cannot be compared because it is not indexed", async function () {
     const item = await addItem("Music");
     const error = await service.findSimilar(item.key).catch((e) => e);

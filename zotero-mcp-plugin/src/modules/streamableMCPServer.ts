@@ -917,6 +917,10 @@ export class StreamableMCPServer {
               type: 'string',
               enum: ['zh', 'en', 'all'],
               description: 'Search only Chinese (zh) or only other (en) text passages (default: all, whatever the language of the query)'
+            },
+            rerank: {
+              type: 'boolean',
+              description: 'Reorder candidates with the rerank model configured in settings (default: the setting, off unless enabled). When applied, score is the rerank relevance and vectorScore the embedding similarity.'
             }
           },
           required: ['query']
@@ -2087,7 +2091,10 @@ export class StreamableMCPServer {
       const semanticService = getSemanticSearchService();
       await semanticService.initialize();
 
-      const results = await semanticService.search(args.query, parseSemanticSearchArguments(args));
+      const { results, rerank } = await semanticService.searchWithInfo(
+        args.query,
+        parseSemanticSearchArguments(args)
+      );
 
       const response = {
         mode: 'semantic',
@@ -2097,6 +2104,7 @@ export class StreamableMCPServer {
           extractedAt: new Date().toISOString(),
           searchMode: 'semantic',
           resultCount: results.length,
+          ...(rerank && { rerank }),
           ...(results.length === 0 && await semanticService.isIndexEmpty()
             ? { message: 'The semantic index is empty. Build it in Zotero under Settings > Zotero MCP Plugin, or use search_fulltext.' }
             : {})

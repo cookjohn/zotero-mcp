@@ -1,3 +1,4 @@
+import { loadRerankConfig, requestRerankScores, resolveRerankApiKey, RERANK_PREFS } from "./semantic/rerank";
 import { serverPreferences } from "./serverPreferences";
 import { config } from "../../package.json";
 import { getString } from "../utils/locale";
@@ -270,6 +271,9 @@ function bindPrefEvents() {
   // ============ Embedding API Settings ============
   bindEmbeddingSettings(doc);
 
+  // ============ Optional reranking of semantic search results ============
+  bindRerankingSettings(doc);
+
   // ============ Optional OCR for scanned PDFs (#136) ============
   bindOcrSettings(doc);
 
@@ -305,6 +309,7 @@ function bindCollapsiblePanels(doc: Document) {
   const panels = [
     { toggle: '#custom-settings-toggle', panel: '#custom-settings-panel' },
     { toggle: '#rate-limit-toggle', panel: '#rate-limit-panel' },
+    { toggle: '#reranking-toggle', panel: '#reranking-panel' },
     { toggle: '#ocr-toggle', panel: '#ocr-panel' },
     { toggle: '#detail-stats-toggle', panel: '#detail-stats-panel' },
   ];
@@ -1009,6 +1014,99 @@ function updateEmbeddingServiceConfig() {
     ztoolkit.log(`[PreferenceScript] Failed to update embedding service: ${error}`, "warn");
   }
 }
+
+// ============ Rerank semantic search results (default off) ============
+/** Bind the rerank panel. Search reads the preferences on every query. */
+function bindRerankingSettings(doc: Document) {
+  const input = (suffix: string) =>
+    doc?.querySelector(`#zotero-prefpane-${config.addonRef}-reranking-${suffix}`) as HTMLInputElement | null;
+
+  const enabledInput = input('enabled');
+  if (!enabledInput) return;
+
+  const apiBaseInput = input('api-base');
+  const apiKeyInput = input('api-key');
+  const modelInput = input('model');
+  const container = doc.querySelector('#reranking-settings-container') as HTMLElement | null;
+  const summary = doc.querySelector('#reranking-summary') as HTMLElement | null;
+  const testButton = doc.querySelector('#test-reranking-button') as HTMLButtonElement | null;
+  const testResult = doc.querySelector('#reranking-test-result') as HTMLElement | null;
+
+  const readPref = (key: string) => Zotero.Prefs.get(key, true);
+
+  const updateUI = () => {
+    const enabled = enabledInput.checked;
+    if (container) container.style.display = enabled ? '' : 'none';
+    if (summary) {
+      summary.textContent = enabled
+        ? modelInput?.value.trim() || ''
+        : (getString("pref-reranking-summary-off" as any) || "Off");
+    }
+  };
+
+  const bindSave = (el: HTMLInputElement | null, prefKey: string) => {
+    if (!el) return;
+    showValue(el, prefKey);
+    el.addEventListener('change', () => {
+      Zotero.Prefs.set(prefKey, el.value.trim(), true);
+      updateUI();
+      ztoolkit.log(`[PreferenceScript] Saved rerank pref: ${prefKey}`);
+    });
+  };
+
+  enabledInput.checked = readPref(RERANK_PREFS.enabled) === true;
+  bindSave(apiBaseInput, RERANK_PREFS.apiBase);
+  bindSave(apiKeyInput, RERANK_PREFS.apiKey);
+  bindSave(modelInput, RERANK_PREFS.model);
+  bindNumberInput(doc, `#zotero-prefpane-${config.addonRef}-reranking-candidates`, RERANK_PREFS.candidates);
+  bindNumberInput(doc, `#zotero-prefpane-${config.addonRef}-reranking-timeout`, RERANK_PREFS.timeoutSeconds);
+  updateUI();
+
+  enabledInput.addEventListener('change', () => {
+    Zotero.Prefs.set(RERANK_PREFS.enabled, enabledInput.checked, true);
+    updateUI();
+  });
+
+  testButton?.addEventListener('click', async () => {
+    if (!testResult) return;
+    const show = (text: string, color: string) => {
+      testResult.textContent = text;
+      testResult.style.color = color;
+    };
+    const failed = getString("pref-embedding-test-failed" as any) || "✗ Connection failed";
+    const apiBase = apiBaseInput?.value.trim() || '';
+    const model = modelInput?.value.trim() || '';
+    if (!apiBase || !model) {
+      show(`${failed}: Missing API Base or Model`, 'var(--color-error)');
+      return;
+    }
+    testButton.disabled = true;
+    show(getString("pref-embedding-testing" as any) || "Testing...", 'var(--color-muted)');
+    try {
+      const [relevant, unrelated] = await requestRerankScores(
+        "What is the capital of France?",
+        ["Paris is the capital of France.", "Bananas are rich in potassium."],
+        {
+          apiBase,
+          model,
+          apiKey: resolveRerankApiKey(readPref, apiBase, apiKeyInput?.value.trim() || ''),
+          timeoutMs: loadRerankConfig(readPref).timeoutMs,
+        },
+      );
+      if (relevant > unrelated) {
+        show(getString("pref-embedding-test-success" as any) || "✓ Connection successful", 'green');
+      } else {
+        show(getString("pref-reranking-test-suspicious" as any) || "⚠ Connected, but the scores look wrong. Check that this is a rerank model.", 'orange');
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      show(`${failed}: ${message.substring(0, 200)}`, 'var(--color-error)');
+    } finally {
+      testButton.disabled = false;
+    }
+  });
+}
+
 // ============ OCR for scanned PDFs (#136, default off) ============
 const PREF_OCR = {
   enabled: 'extensions.zotero.zotero-mcp-plugin.ocr.enabled',

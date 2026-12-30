@@ -315,7 +315,9 @@ Under **Semantic Search → Index**, the PDF character limit applies separately 
 
 #### `semantic_search`
 AI-powered semantic search using embedding vectors. Finds conceptually related content even without exact keyword matches.
-- `query` (required), `topK` (default 10, max 200), `minScore` (default 0.1), `language` (zh/en/all, default all: the language of the query does not matter)
+- `query` (required), `topK` (default 10, max 200), `minScore` (default 0.1), `language` (zh/en/all, default all: the language of the query does not matter), `rerank` (boolean, defaults to the setting)
+
+**Reranking is optional and off by default.** Enable *Rerank Search Results* in the semantic search settings and enter any Cohere/Jina-compatible `/rerank` service and model. Vector search then supplies the candidates (30 items by default) and the rerank model orders them. Each search sends the query plus the titles and matching passages of the candidates to that service, which may charge for it. In reranked results `score` is the rerank relevance and `vectorScore` the embedding similarity. `metadata.rerank` reports whether reranking was applied. If the service fails, results keep the vector order.
 
 #### `find_similar`
 Find items semantically similar to a given item.

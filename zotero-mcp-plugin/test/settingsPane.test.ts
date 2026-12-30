@@ -119,6 +119,18 @@ describe("Settings pane", function () {
     enter("custom-max-notes", "15");
   });
 
+  it("saves only rerank limits that a search will use", function () {
+    expect(field("reranking-enabled").checked).to.equal(false);
+    enter("reranking-candidates", "50");
+    expect(pref("reranking.candidates")).to.equal(50);
+    for (const value of ["", "1", "500"]) {
+      enter("reranking-candidates", value);
+      expect(pref("reranking.candidates"), value).to.equal(50);
+      expect(field("reranking-candidates").value, value).to.equal("50");
+    }
+    enter("reranking-candidates", "30");
+  });
+
   it("generates a configuration and a guide for every client", async function () {
     const doc = window.document;
     const select = doc.querySelector("#client-type-select");

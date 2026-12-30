@@ -482,6 +482,9 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 | `topK` | number | 返回结果数量（默认 10，最多 200） |
 | `minScore` | number | 最低相似度（0-1，默认 0.1） |
 | `language` | string | 只搜索某种语言的文本：zh/en/all（默认 all，与查询语言无关） |
+| `rerank` | boolean | 是否重排序（默认跟随设置） |
+
+**重排序为可选功能，默认关闭。** 在语义搜索设置中启用「搜索结果重排序」，并填写任意兼容 Cohere/Jina `/rerank` 格式的服务和模型。启用后，向量搜索先给出候选文献（默认 30 篇），再由重排序模型排序。每次搜索会把查询内容、候选文献的标题和匹配段落发送给该服务，可能产生费用。重排后的结果中，`score` 是重排序相关性，`vectorScore` 是向量相似度；`metadata.rerank` 说明重排序是否生效。服务出错时保留向量搜索的顺序。
 
 #### `find_similar`
 基于指定条目发现语义相似的文献。参数：`itemKey`（必需，条目须已建立索引）、`topK`（默认 5，最多 200）、`minScore`（默认 0.3）。
