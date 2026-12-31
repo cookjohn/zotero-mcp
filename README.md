@@ -316,7 +316,7 @@ Under **Semantic Search → Index**, the PDF character limit applies separately 
 **AI API (aiapi.network) embedding configuration**
 
 - Select provider **AI API (aiapi.network)** (`https://api.aiapi.network/v1`) and paste a key from https://aiapi.network/keys.
-- Type a model, for example `text-embedding-3-small`. The other embedding models are listed at https://aiapi.network/models/embeddings.
+- Type a model, for example `text-embedding-3-large`. The other embedding models are listed at https://aiapi.network/models/embeddings.
 
 #### `semantic_search`
 AI-powered semantic search using embedding vectors. Finds conceptually related content even without exact keyword matches.

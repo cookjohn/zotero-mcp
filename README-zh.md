@@ -476,7 +476,7 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 **AI API (aiapi.network) Embedding 配置**
 
 - 服务商选择 **AI API (aiapi.network)**（`https://api.aiapi.network/v1`），并填入在 https://aiapi.network/keys 创建的密钥。
-- 填写模型名，例如 `text-embedding-3-small`。其他向量模型见 https://aiapi.network/models/embeddings 。
+- 填写模型名，例如 `text-embedding-3-large`。其他向量模型见 https://aiapi.network/models/embeddings 。
 
 #### `semantic_search`
 基于 AI 向量嵌入的语义搜索，即使没有精确关键词匹配也能找到概念相关的内容。

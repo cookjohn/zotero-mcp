@@ -447,7 +447,7 @@ const EMBEDDING_PROVIDER_PRESETS: Record<string, { apiBase: string; modelPlaceho
   },
   "aiapi-network": {
     apiBase: "https://api.aiapi.network/v1",
-    modelPlaceholder: "text-embedding-3-small",
+    modelPlaceholder: "text-embedding-3-large",
     needsApiKey: true
   },
   ollama: {
