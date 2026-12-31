@@ -571,6 +571,12 @@ function bindEmbeddingSettings(doc: Document) {
       if (provider !== "custom" && EMBEDDING_PROVIDER_PRESETS[provider]) {
         const preset = EMBEDDING_PROVIDER_PRESETS[provider];
 
+        // A key saved for another service must not be sent to AI API
+        if (provider === "aiapi-network" && detectProvider(apiBaseInput?.value) !== provider) {
+          Zotero.Prefs.clear("extensions.zotero.zotero-mcp-plugin.embedding.apiKey", true);
+          if (apiKeyInput) apiKeyInput.value = "";
+        }
+
         // Only fill in API Base URL
         if (apiBaseInput) {
           apiBaseInput.value = preset.apiBase;

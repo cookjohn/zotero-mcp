@@ -92,6 +92,25 @@ describe("Settings pane", function () {
     expect(pref("embedding.dimensions"), "not chosen by the user").to.equal(undefined);
   });
 
+  it("drops another service's key when AI API is chosen, and keeps its own", function () {
+    const choose = (provider: string) => {
+      const select = field("embedding-provider");
+      select.value = provider;
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    };
+    enter("embedding-api-key", "sk-other");
+    choose("openrouter");
+    expect(pref("embedding.apiKey")).to.equal("sk-other");
+    choose("aiapi-network");
+    expect(pref("embedding.apiBase")).to.equal("https://api.aiapi.network/v1");
+    expect(field("embedding-api-key").value).to.equal("");
+    expect(pref("embedding.apiKey") || "").to.equal("");
+    enter("embedding-api-key", "aiapi-key");
+    choose("aiapi-network");
+    expect(pref("embedding.apiKey")).to.equal("aiapi-key");
+    enter("embedding-api-key", "");
+  });
+
   it("returns to the default address when the field is cleared", function () {
     enter("embedding-api-base", "http://localhost:11434/v1");
     expect(pref("embedding.apiBase")).to.equal("http://localhost:11434/v1");
