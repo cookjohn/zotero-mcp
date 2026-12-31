@@ -177,7 +177,7 @@ Clients with native Streamable HTTP support (Codex CLI, Claude Code, Cherry Stud
 -   **Smart Annotation System**: Search and retrieve PDF highlights, annotations, and notes by color, tags, and keywords with intelligent ranking
 -   **Collection Management**: Browse, search collection hierarchies, get collection details, subcollections, and item lists
 -   **Semantic Search**: AI-powered semantic search using embedding vectors
-    - Provider presets for OpenAI, Google Gemini, Alibaba Cloud Bailian, Zhipu AI, OpenRouter, SiliconFlow, Voyage AI, NVIDIA NIM and Ollama, plus any OpenAI-compatible endpoint (custom)
+    - Provider presets for OpenAI, Google Gemini, Alibaba Cloud Bailian, Zhipu AI, OpenRouter, SiliconFlow, Voyage AI, NVIDIA NIM, AI API (aiapi.network) and Ollama, plus any OpenAI-compatible endpoint (custom)
     - Vector indexing with SQLite-vec storage
     - Index status column in main library view
     - Collection/item context menu for index management
@@ -312,6 +312,11 @@ Under **Semantic Search → Index**, the PDF character limit applies separately 
 - Asymmetric NVIDIA models (Nemotron embed / NV-EmbedQA families) automatically receive `input_type: "query"` for search queries and `input_type: "passage"` when indexing. Symmetric models (e.g. GTE/GTR) are sent without `input_type`.
 - If you previously used `nvidia/nemotron-3-embed-1b`, set the model to `nvidia/nemotron-3.5-embed-1b`, test the connection and rebuild the index. The old and new models have equal dimensions but may produce incompatible vectors. Opening preferences leaves your saved model unchanged.
 - HTTP 410 Gone means the model has been retired; choose a supported model and rebuild the index.
+
+**AI API (aiapi.network) embedding configuration**
+
+- Select provider **AI API (aiapi.network)** (`https://api.aiapi.network/v1`) and paste a key from https://aiapi.network/keys.
+- Type a model, for example `text-embedding-3-large`. The other embedding models are listed at https://aiapi.network/models/embeddings.
 
 #### `semantic_search`
 AI-powered semantic search using embedding vectors. Finds conceptually related content even without exact keyword matches.

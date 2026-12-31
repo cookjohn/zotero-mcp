@@ -445,6 +445,11 @@ const EMBEDDING_PROVIDER_PRESETS: Record<string, { apiBase: string; modelPlaceho
     modelPlaceholder: "voyage-3-lite",
     needsApiKey: true
   },
+  "aiapi-network": {
+    apiBase: "https://api.aiapi.network/v1",
+    modelPlaceholder: "text-embedding-3-large",
+    needsApiKey: true
+  },
   ollama: {
     apiBase: "http://localhost:11434/v1",
     modelPlaceholder: "nomic-embed-text",
@@ -565,6 +570,12 @@ function bindEmbeddingSettings(doc: Document) {
       const provider = providerSelect.value;
       if (provider !== "custom" && EMBEDDING_PROVIDER_PRESETS[provider]) {
         const preset = EMBEDDING_PROVIDER_PRESETS[provider];
+
+        // A key saved for another service must not be sent to AI API
+        if (provider === "aiapi-network" && detectProvider(apiBaseInput?.value) !== provider) {
+          Zotero.Prefs.clear("extensions.zotero.zotero-mcp-plugin.embedding.apiKey", true);
+          if (apiKeyInput) apiKeyInput.value = "";
+        }
 
         // Only fill in API Base URL
         if (apiBaseInput) {

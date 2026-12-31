@@ -170,7 +170,7 @@ MCP 服务器内置在 Zotero 插件里，不需要单独的 Node.js 进程。�
 -   **统一内容提取**: 从 PDF、附件、笔记、摘要、网页快照中提取内容，支持四种模式（minimal/preview/standard/complete）
 -   **智能批注系统**: 按颜色、标签、关键词搜索和检索 PDF 高亮、注释和笔记，支持智能排序
 -   **分类管理**: 浏览、搜索分类层级结构，获取分类详情、子分类和条目列表
--   **语义搜索**: 基于 AI 向量嵌入的语义搜索，内置 OpenAI、Google Gemini、阿里云百炼、智谱 AI、OpenRouter、硅基流动、Voyage AI、NVIDIA NIM、Ollama 等服务商预设，也可填入任意 OpenAI 兼容端点（自定义）
+-   **语义搜索**: 基于 AI 向量嵌入的语义搜索，内置 OpenAI、Google Gemini、阿里云百炼、智谱 AI、OpenRouter、硅基流动、Voyage AI、NVIDIA NIM、AI API (aiapi.network)、Ollama 等服务商预设，也可填入任意 OpenAI 兼容端点（自定义）
 -   **写入功能**: 创建/修改笔记、管理标签、更新元数据字段、创建新条目并关联独立 PDF
 -   **全文数据库**: 缓存的 PDF 全文数据库，支持列表、搜索、获取和统计操作
 -   **独立附件管理**: 搜索和管理只有 PDF 没有元数据信息的独立条目
@@ -472,6 +472,11 @@ MCP 服务器已集成在插件内，位于 `src/modules/streamableMCPServer.ts`
 - 非对称 NVIDIA 模型（Nemotron embed / NV-EmbedQA 系列）会自动按调用场景附带 `input_type`：搜索查询使用 `"query"`，索引文档使用 `"passage"`。对称模型（如 GTE/GTR）不发送该字段。
 - 旧用户请将 `nvidia/nemotron-3-embed-1b` 改为 `nvidia/nemotron-3.5-embed-1b`，测试连接后重建索引。两个模型的维度相同，但向量未必兼容。打开设置时会保留已保存的模型。
 - 返回 HTTP 410 Gone 表示模型已下线，请更换为受支持的模型并重建索引。
+
+**AI API (aiapi.network) Embedding 配置**
+
+- 服务商选择 **AI API (aiapi.network)**（`https://api.aiapi.network/v1`），并填入在 https://aiapi.network/keys 创建的密钥。
+- 填写模型名，例如 `text-embedding-3-large`。其他向量模型见 https://aiapi.network/models/embeddings 。
 
 #### `semantic_search`
 基于 AI 向量嵌入的语义搜索，即使没有精确关键词匹配也能找到概念相关的内容。

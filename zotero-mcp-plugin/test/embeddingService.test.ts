@@ -219,6 +219,28 @@ describe("EmbeddingService NVIDIA NIM support", function () {
     expect(calls[0].body).to.not.have.property("input_type");
   });
 
+  it("uses the OpenAI format for the AI API (aiapi.network) preset address", async function () {
+    const { calls } = installStubs();
+    const service = createService({
+      apiBase: "https://api.aiapi.network/v1",
+      model: "text-embedding-3-large",
+      dimensions: 512,
+    });
+
+    await service.embedBatch([
+      { id: "A_0", text: "chunk one" },
+      { id: "A_1", text: "chunk two" },
+    ]);
+
+    expect(calls).to.have.length(1);
+    expect(calls[0].url).to.equal("https://api.aiapi.network/v1/embeddings");
+    expect(calls[0].body).to.deep.equal({
+      model: "text-embedding-3-large",
+      input: ["chunk one", "chunk two"],
+      dimensions: 512,
+    });
+  });
+
   it("does not silently mix models in an existing index on startup", async function () {
     const oldModel = "nvidia/nemotron-3-embed-1b";
     const { prefStore } = installStubs({ prefs: { [PREF_MODEL]: oldModel } });
