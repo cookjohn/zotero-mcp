@@ -445,6 +445,11 @@ const EMBEDDING_PROVIDER_PRESETS: Record<string, { apiBase: string; modelPlaceho
     modelPlaceholder: "voyage-3-lite",
     needsApiKey: true
   },
+  "aiapi-network": {
+    apiBase: "https://api.aiapi.network/v1",
+    modelPlaceholder: "text-embedding-3-small",
+    needsApiKey: true
+  },
   ollama: {
     apiBase: "http://localhost:11434/v1",
     modelPlaceholder: "nomic-embed-text",
